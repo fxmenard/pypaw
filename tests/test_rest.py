@@ -47,3 +47,17 @@ def test_json_is_decoded_as_utf8_whatever_the_header_says():
     )
     rest = RestService("paw.example.com", BearerTokenAuth("t"))
     assert rest.GET("useradmin/users").json()["displayName"] == "François"
+
+
+@responses.activate
+def test_error_body_with_nested_message_is_reported_as_text(paw):
+    from conftest import API
+
+    responses.get(f"{API}/content/x", status=403, json={"message": {"code": "denied", "text": "no access"}})
+    try:
+        paw.rest.GET("content/x")
+    except PAWRestException as e:
+        assert e.status_code == 403
+        assert "no access" in e.message
+    else:
+        raise AssertionError("expected PAWRestException")

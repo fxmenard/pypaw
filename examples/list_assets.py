@@ -21,18 +21,27 @@ from pypaw import PAWRestException
 DUMPS = Path("dumps")
 
 
-def walk(paw, folder, depth=0, max_depth=20):
-    """Yield (path, asset) depth-first; a folder that cannot be read is reported and skipped."""
+def walk(paw, folder, depth=0, max_depth=20, folder_id=None):
+    """Yield (path, asset) depth-first; a folder that cannot be read is reported and skipped.
+
+    Subfolders are listed by id first: path lookups fail on some PAW versions (or with
+    OAuth) below the top level.
+    """
     try:
-        children = paw.content.get_children(folder)
+        try:
+            children = paw.content.get_children_by_id(folder_id) if folder_id else None
+        except PAWRestException:
+            children = None
+        if children is None:
+            children = paw.content.get_children(folder)
     except PAWRestException as e:
-        print(f"    skipped {folder!r}: HTTP {e.status_code}")
+        print(f"    skipped {folder!r}: HTTP {e.status_code} {e.message[:150]}")
         return
     for child in children:
         path = (child.raw.get("path") or f"{folder.rstrip('/')}/{child.name}").lstrip("/")
         yield path, child
         if child.is_folder and depth < max_depth:
-            yield from walk(paw, path, depth + 1, max_depth)
+            yield from walk(paw, path, depth + 1, max_depth, child.id)
 
 
 def main():

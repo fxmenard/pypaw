@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Optional
 from urllib.parse import quote
 
@@ -112,12 +113,19 @@ class RestService:
             return
         try:
             body = response.json()
-            message = body.get("error", {}).get("message") if isinstance(body.get("error"), dict) else None
-            message = message or body.get("message") or response.text
         except ValueError:
+            body = None
+        message = None
+        if isinstance(body, dict):
+            error = body.get("error")
+            message = error.get("message") if isinstance(error, dict) else error
+            message = message or body.get("message") or body.get("errorMessage")
+        if not message:
             message = response.text
+        if not isinstance(message, str):  # some PAW services nest objects in their error bodies
+            message = json.dumps(message, ensure_ascii=False)
         raise PAWRestException(
-            message=message[:2000] if message else "",
+            message=message[:2000],
             status_code=response.status_code,
             reason=response.reason,
             url=response.url,

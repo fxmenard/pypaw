@@ -77,6 +77,11 @@ class ContentService(ObjectService):
                 result.extend(self.get_children(sub, asset_type, recursive=True))
         return result
 
+    def get_children_by_id(self, folder_id: str) -> List[Asset]:
+        """Children of a folder given by id: avoids path lookups, which some PAW versions refuse below the top level."""
+        url = self._path(f"assets('{odata_quote(folder_id)}')/assets")
+        return [Asset.from_dict(a) for a in value_list(self._rest.GET(url).json())]
+
     def get_books(self, folder_path: str = "shared", recursive: bool = False) -> List[Asset]:
         return self.get_children(folder_path, "book", recursive)
 

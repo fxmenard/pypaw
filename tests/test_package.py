@@ -27,6 +27,9 @@ class FakeContent:
         folder = folder.strip("/")
         return [self._asset(p) for p in self.items if p.rpartition("/")[0] == folder]
 
+    def get_children_by_id(self, folder_id):
+        return self.get_children(folder_id.removeprefix("id:"))
+
     def get_by_path(self, path, include_content=False):
         path = path.strip("/")
         if path not in self.items:

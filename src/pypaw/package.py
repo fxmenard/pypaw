@@ -55,14 +55,22 @@ def _file_name(rel_path: str, asset_type: str, taken: set) -> str:
 def walk(paw, folder: str, max_depth: int = 50) -> Iterator[Tuple[str, Asset]]:
     """Yield ``(path, asset)`` for everything under ``folder``, depth first."""
 
-    def visit(current: str, depth: int):
-        for child in paw.content.get_children(current):
+    def children(path: str, folder_id: Optional[str]) -> List[Asset]:
+        if folder_id:
+            try:
+                return paw.content.get_children_by_id(folder_id)
+            except PAWRestException:
+                pass
+        return paw.content.get_children(path)
+
+    def visit(current: str, folder_id: Optional[str], depth: int):
+        for child in children(current, folder_id):
             path = (child.raw.get("path") or f"{current.rstrip('/')}/{child.name}").strip("/")
             yield path, child
             if child.is_folder and depth < max_depth:
-                yield from visit(path, depth + 1)
+                yield from visit(path, child.id, depth + 1)
 
-    yield from visit(folder.strip("/"), 0)
+    yield from visit(folder.strip("/"), None, 0)
 
 
 def read_content(paw, asset: Asset, path: str) -> Any:
