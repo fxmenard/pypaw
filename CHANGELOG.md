@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0a1] - 2026-12-20
+
+First public alpha.
+
 ### Added
 - `pypaw.package`: export a Workspace folder and everything under it to a local package
   (manifest + one JSON file per asset, no 100-asset limit), plan its import into another

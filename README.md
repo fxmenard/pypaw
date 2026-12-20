@@ -4,7 +4,7 @@
 built in the spirit of [TM1py](https://github.com/cubewise-code/tm1py): one entry point,
 one service per kind of object, plain Python objects in return.
 
-> Status: pre-alpha. The API surface follows IBM's documentation and Postman collection;
+> Status: alpha. The API surface follows IBM's documentation and Postman collection;
 > endpoints are being validated against live PAW releases. Feedback and pull requests welcome.
 
 ## What it covers
