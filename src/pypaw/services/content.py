@@ -148,9 +148,9 @@ class ContentService(ObjectService):
         """Replace an asset's content (and optional properties such as ``custom_properties``).
 
         The asset keeps its id, so its permissions and the links to it are kept. Content
-        alone goes to ``PUT assets('<id>')/content``, which PAW accepts with every login
-        mode, OAuth included. Properties that really change need the /pacontent form,
-        which PAW only accepts with a session login.
+        alone goes to ``PUT assets('<id>')/content``, which PAW accepts with OAuth; if PAW
+        refuses or lacks it, the /pacontent form is used, which works with a session login.
+        Properties that really change always need the /pacontent form, so a session login.
         """
         if properties:
             properties = self._changed_properties(asset_id, properties)
@@ -159,7 +159,8 @@ class ContentService(ObjectService):
                 self._rest.PUT(self._path(f"assets('{odata_quote(asset_id)}')/content"), json=clean_content(content))
                 return
             except PAWRestException as e:
-                if e.status_code not in (404, 405):
+                # refused or unknown here: try the /pacontent form, which session logins accept
+                if e.status_code not in (401, 403, 404, 405):
                     raise
         body = dict(properties)
         if content is not None:

@@ -166,3 +166,13 @@ def test_update_with_changed_properties_explains_a_401(paw):
     else:
         raise AssertionError("expected a refusal")
     assert all("/content')" not in c.request.url for c in responses.calls)
+
+
+@responses.activate
+def test_update_falls_back_to_pacontent_when_the_content_endpoint_is_refused(paw):
+    responses.put(f"{API}/content/assets('7')/content", status=403, json={"error": "no"})
+    responses.put(f"{API}/content/assets(id='7',type='dashboard')", status=404)
+    legacy = API.replace("/api/v1", "/pacontent/v1") + "/Assets(id='7',type='dashboard')"
+    responses.put(legacy, json={"id": "7"})
+    paw.content.update("7", "dashboard", {"a": 1})
+    assert json.loads(responses.calls[-1].request.body) == {"content": {"a": 1}}
