@@ -1,4 +1,4 @@
-"""Plan the remapping of TM1 instance references in Workspace assets to one environment.
+"""Remap TM1 instance references in Workspace assets to one environment (plan, then repair).
 
 Usage:
 
@@ -6,26 +6,34 @@ Usage:
     python examples/cleanup_instances.py --env QAL                   # all of shared
     python examples/cleanup_instances.py --env QAL "shared/Finance" --limit 50
 
-DRY RUN ONLY: nothing is written to PAW. The script connects to the PAW of the chosen
+Dry run by default: nothing is written to PAW without --apply. The script connects to the PAW of the chosen
 environment (``paw_host`` in environments.json, else PAW_HOST), reads every asset under
 the folder and works out, with the conservative rules of ``pypaw.remap.remap_instances``,
 which instance references do not belong to that environment and what they become:
 INSTANCEDEV -> INSTANCEQAL for ``--env QAL``, INSTANCEDEV / INSTANCEQAL -> INSTANCE for
-``--env PROD``.
+``--env PROD``, INSTANCE -> INSTANCEUAT for ``--env UAT``.
+
+Only renames whose target instance exists on that PAW are applied; the others are
+reported as unresolved (--allow-missing applies them anyway). With --apply, each
+asset's current content is saved to dumps/repair_backup_<time>/ first, and
+``--restore dumps/repair_backup_<time>`` puts those versions back.
 
 Outputs (dumps/ is ignored by git):
   * dumps/cleanup_plan_<ENV>.csv: asset, type, JSON location, old and new instance,
     whether the new instance exists on that PAW, old and new full value;
   * dumps/cleanup_warnings_<ENV>.csv: other strings mentioning an instance, left as is
     (titles, cube names, folder paths...), for review;
-  * dumps/cleanup_errors_<ENV>.csv: assets that could not be read.
+  * dumps/cleanup_errors_<ENV>.csv: assets that could not be read;
+  * dumps/cleanup_unresolved_<ENV>.csv: references whose target does not exist.
 """
 
 import argparse
 import csv
 import json
 import os
+import re
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 from connect import connect
@@ -44,12 +52,33 @@ def load_config(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def restore(paw, backup_dir: Path) -> None:
+    files = sorted(backup_dir.glob("*.json"))
+    answer = input(f"Restore {len(files)} assets from {backup_dir}? Type yes to continue: ")
+    if answer.strip().lower() != "yes":
+        print("Cancelled.")
+        return
+    failed = 0
+    for file in files:
+        saved = json.loads(file.read_text(encoding="utf-8"))
+        extra = {"custom_properties": saved["custom_properties"]} if saved.get("custom_properties") else {}
+        try:
+            paw.content.update(saved["id"], saved["type"], saved["content"], **extra)
+        except PAWRestException as e:
+            failed += 1
+            print(f"  failed {saved['path']}: HTTP {e.status_code}")
+    print(f"Restored {len(files) - failed} of {len(files)} assets")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("folder", nargs="?", default="shared")
     parser.add_argument("--env", required=True, help="target environment, as named in environments.json")
     parser.add_argument("--config", type=Path, default=Path("environments.json"))
     parser.add_argument("--limit", type=int, help="stop after this many assets (trial run)")
+    parser.add_argument("--allow-missing", action="store_true", help="also rename to instances this PAW lacks")
+    parser.add_argument("--apply", action="store_true", help="write the changes (after confirmation)")
+    parser.add_argument("--restore", type=Path, metavar="BACKUP_DIR", help="put back the assets saved by --apply")
     args = parser.parse_args()
 
     config = load_config(args.config)
@@ -59,16 +88,31 @@ def main():
     naming = InstanceNaming({name: env.get("suffix", "") for name, env in envs.items()}, config.get("exceptions", {}))
     if envs[args.env].get("paw_host"):
         os.environ["PAW_HOST"] = envs[args.env]["paw_host"]
-    print(f"Planning for {args.env} on {os.environ.get('PAW_HOST')} (dry run, nothing is written)")
 
     paw = connect()
+    if args.restore:
+        restore(paw, args.restore)
+        paw.logout()
+        return
+    mode = "planning, then writing after confirmation" if args.apply else "dry run, nothing is written"
+    print(f"{args.env} on {os.environ.get('PAW_HOST')} ({mode})")
+
     databases = paw.databases.get_all()
+    on_this_paw = {d.name.lower() for d in databases if d.name}
     # every environment's spelling of the instances this PAW knows, to warn about leftovers
     bases = {naming.split(d.name)[0] for d in databases if d.name}
     known = {naming.rename(base, env) for base in bases for env in envs}
-    on_this_paw = {d.name.lower() for d in databases if d.name}
 
-    plan, warnings, errors = [], [], []
+    unresolved = Counter()
+
+    def rename(name: str) -> str:
+        target = naming.rename(name, args.env)
+        if target == name or target.lower() in on_this_paw or args.allow_missing:
+            return target
+        unresolved[(name, target)] += 1
+        return name
+
+    plan, warnings, errors, todo = [], [], [], []
     moves = Counter()
     scanned = 0
     for path, asset in walk(paw, args.folder):
@@ -84,37 +128,78 @@ def main():
         except PAWRestException as e:
             errors.append((path, asset.type, e.status_code))
             continue
-        _, changes, refs = remap_instances(spec, lambda n: naming.rename(n, args.env), known)
+        props = asset.raw.get("custom_properties") or {}
+        doc = {"content": spec, "custom_properties": props}
+        new_doc, changes, refs = remap_instances(doc, rename, known)
         for c in changes:
-            exists = c.new_instance.lower() in on_this_paw
-            plan.append((path, asset.type, c.path_str, c.old_instance, c.new_instance, exists, c.old, c.new))
-            moves[(c.old_instance, c.new_instance, exists)] += 1
+            plan.append((path, asset.type, c.path_str, c.old_instance, c.new_instance, c.old, c.new))
+            moves[(c.old_instance, c.new_instance)] += 1
         for r in refs:
             warnings.append((path, asset.type, fold_path(r.path), r.instance, r.value[:300]))
-    paw.logout()
+        if changes:
+            todo.append((path, asset, doc, new_doc))
 
     DUMPS.mkdir(exist_ok=True)
     for name, header, rows in (
         (
             f"cleanup_plan_{args.env}.csv",
-            ["asset", "type", "location", "old_instance", "new_instance", "target_exists", "old", "new"],
+            ["asset", "type", "location", "old_instance", "new_instance", "old", "new"],
             plan,
         ),
         (f"cleanup_warnings_{args.env}.csv", ["asset", "type", "location", "instance", "value"], warnings),
         (f"cleanup_errors_{args.env}.csv", ["asset", "type", "http_status"], errors),
+        (
+            f"cleanup_unresolved_{args.env}.csv",
+            ["instance", "would_become", "mentions"],
+            [(o, t, n) for (o, t), n in unresolved.most_common()],
+        ),
     ):
         with (DUMPS / name).open("w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(header)
             writer.writerows(rows)
 
-    assets_changed = len({row[0] for row in plan})
     print(f"\n{scanned} assets read, {len(errors)} unreadable")
-    print(f"{len(plan)} changes planned in {assets_changed} assets; {len(warnings)} other mentions left as is")
-    for (old, new, exists), count in moves.most_common(40):
-        flag = "" if exists else "   (target NOT on this PAW: deprecated or misspelled?)"
-        print(f"  {count:>6}  {old} -> {new}{flag}")
-    print(f"\nSee dumps/cleanup_plan_{args.env}.csv and dumps/cleanup_warnings_{args.env}.csv")
+    print(f"{len(plan)} changes planned in {len(todo)} assets; {len(warnings)} other mentions left as is")
+    for (old, new), count in moves.most_common(40):
+        print(f"  {count:>6}  {old} -> {new}")
+    if unresolved:
+        print(f"\nNot changed, the target does not exist on this PAW ({sum(unresolved.values())} mentions):")
+        for (old, target), count in unresolved.most_common(20):
+            print(f"  {count:>6}  {old} (would become {target})")
+    print(
+        f"\nSee dumps/cleanup_plan_{args.env}.csv, cleanup_warnings_{args.env}.csv, cleanup_unresolved_{args.env}.csv"
+    )
+
+    if not args.apply or not todo:
+        if not args.apply:
+            print("Dry run: nothing was written. Add --apply to write.")
+        paw.logout()
+        return
+    answer = input(f"\nUpdate {len(todo)} assets on {args.env}? Type yes to continue: ")
+    if answer.strip().lower() != "yes":
+        print("Cancelled, nothing was written.")
+        paw.logout()
+        return
+    backup = DUMPS / f"repair_backup_{datetime.now():%Y%m%d_%H%M%S}"
+    backup.mkdir(parents=True)
+    failed = 0
+    for i, (path, asset, doc, new_doc) in enumerate(todo, start=1):
+        saved = {"id": asset.id, "type": asset.type, "path": path, **doc}
+        (backup / (re.sub(r"[^A-Za-z0-9_.-]", "_", asset.id) + ".json")).write_text(
+            json.dumps(saved, ensure_ascii=False), encoding="utf-8"
+        )
+        extra = {"custom_properties": new_doc["custom_properties"]} if doc["custom_properties"] else {}
+        try:
+            paw.content.update(asset.id, asset.type, new_doc["content"], **extra)
+        except PAWRestException as e:
+            failed += 1
+            print(f"  failed {path}: HTTP {e.status_code} {e.message[:150]}")
+        if i % 10 == 0:
+            print(f"    {i}/{len(todo)} updated")
+    paw.logout()
+    print(f"\nDone: {len(todo) - failed} assets updated, {failed} failed")
+    print(f"Previous versions saved in {backup}; undo with --restore {backup}")
 
 
 if __name__ == "__main__":

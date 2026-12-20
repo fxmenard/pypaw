@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
   (manifest + one JSON file per asset, no 100-asset limit), plan its import into another
   folder or PAW with instance remapping, then apply it (existing assets skipped unless
   overwrite; previous versions backed up).
+- `examples/cleanup_instances.py --apply`: repairs assets in place (e.g. INSTANCE ->
+  INSTANCEUAT), only towards instances that exist on that PAW, with a backup and
+  `--restore`.
 - `examples/package_export.py` and `examples/package_import.py --env QAL [--apply]`.
 - `ContentService.create`/`update` fall back to `/pacontent/v1` like path lookups, and
   strip OData annotations from the content they send.
