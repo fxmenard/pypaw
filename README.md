@@ -20,8 +20,8 @@ one service per kind of object, plain Python objects in return.
 ## Install
 
 ```bash
-pip install pypaw            # once published
-pip install "pypaw[tm1py]"   # with the TM1py bridge
+pip install pypaw
+pip install "pypaw[tm1py]"  # with the TM1py bridge
 ```
 
 From source: `pip install -e ".[dev,tm1py]"`.
@@ -99,7 +99,7 @@ elsewhere can be served without waiting for a release.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Run `pytest` (offline, no PAW needed) and `ruff check`.
+See [CONTRIBUTING.md](https://github.com/fxmenard/pypaw/blob/main/CONTRIBUTING.md); security reports go through [SECURITY.md](https://github.com/fxmenard/pypaw/blob/main/SECURITY.md). Run `pytest` (offline, no PAW needed) and `ruff check`.
 
 ## References
 

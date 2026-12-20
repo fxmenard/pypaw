@@ -17,6 +17,10 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Office/Business :: Financial",
 ]
 dependencies = ["requests>=2.28"]
@@ -30,6 +34,7 @@ dev = ["pytest>=7", "responses>=0.23", "ruff>=0.5"]
 [project.urls]
 Homepage = "https://github.com/fxmenard/pypaw"
 Issues = "https://github.com/fxmenard/pypaw/issues"
+Changelog = "https://github.com/fxmenard/pypaw/blob/main/CHANGELOG.md"
 "PAW REST API docs" = "https://www.ibm.com/docs/en/planning-analytics/2.1.0?topic=workspace-planning-analytics-rest-api"
 
 [tool.hatch.version]
