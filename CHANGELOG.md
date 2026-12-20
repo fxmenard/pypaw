@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `pypaw.package`: export a Workspace folder and everything under it to a local package
+  (manifest + one JSON file per asset, no 100-asset limit), plan its import into another
+  folder or PAW with instance remapping, then apply it (existing assets skipped unless
+  overwrite; previous versions backed up).
+- `examples/package_export.py` and `examples/package_import.py --env QAL [--apply]`.
+- `ContentService.create`/`update` fall back to `/pacontent/v1` like path lookups, and
+  strip OData annotations from the content they send.
 - `PAWService` entry point with `content`, `databases`, `users` and `groups` services.
 - OAuth 2.0 authorization-code flow (PKCE, loopback redirect, refresh, token cache),
   bearer-token and Planning Analytics as a Service API-key authentication.

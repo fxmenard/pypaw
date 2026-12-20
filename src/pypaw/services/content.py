@@ -11,6 +11,13 @@ from pypaw.rest import odata_quote
 from pypaw.services.base import ObjectService, value_list
 
 
+def clean_content(content: Any) -> Any:
+    """An asset specification ready to send back: OData annotations (``@odata.context``) removed."""
+    if isinstance(content, dict):
+        return {k: v for k, v in content.items() if not str(k).startswith("@odata.")}
+    return content
+
+
 class ContentService(ObjectService):
     """``/api/v1/content``: list, read, create, update and delete Workspace assets.
 
@@ -93,22 +100,33 @@ class ContentService(ObjectService):
         return self._rest.GET(self._path(f"assets('{odata_quote(asset_id)}')/{suffix}")).json()
 
     # write ----------------------------------------------------------------------------
+    def _write(self, method: str, api_path: str, legacy_path: str, body: dict, params: Optional[dict] = None):
+        """Send a write to /api/v1/content, falling back to /pacontent/v1 on 404 or 405."""
+        try:
+            return self._rest.request(method, self._path(api_path), json=body, params=params)
+        except PAWRestException as e:
+            if e.status_code not in (404, 405):
+                raise
+        return self._rest.request(method, f"{self._rest.root_url}/pacontent/v1/{legacy_path}", json=body, params=params)
+
     def create(self, name: str, asset_type: str, parent_path: str = "shared", content: Any = None, **extra) -> Asset:
-        body = {"name": name, "type": asset_type, "path": parent_path, **extra}
+        """Create an asset (``folder``, ``dashboard``, ...) in ``parent_path``."""
+        body = {"name": name, "type": asset_type, "path": "/" + parent_path.strip("/"), **extra}
         if content is not None:
-            body["content"] = content
-        response = self._rest.POST(self._path("assets"), json=body)
+            body["content"] = clean_content(content)
+        response = self._write("POST", "assets", "Assets", body)
         return Asset.from_dict(response.json()) if response.content else Asset(name=name, type=asset_type)
 
     def create_folder(self, name: str, parent_path: str = "shared") -> Asset:
         return self.create(name, "folder", parent_path)
 
     def update(self, asset_id: str, asset_type: str, content: Any = None, **properties) -> None:
+        """Replace an asset's content (and optional properties such as ``custom_properties``)."""
         body = dict(properties)
         if content is not None:
-            body["content"] = content
-        url = self._path(f"assets(id='{odata_quote(asset_id)}',type='{odata_quote(asset_type)}')")
-        self._rest.PUT(url, json=body)
+            body["content"] = clean_content(content)
+        key = f"(id='{odata_quote(asset_id)}',type='{odata_quote(asset_type)}')"
+        self._write("PUT", f"assets{key}", f"Assets{key}", body, params={"$expand": "content"})
 
     def delete(self, asset_id: str) -> None:
         self._rest.DELETE(self._path(f"assets('{odata_quote(asset_id)}')"))

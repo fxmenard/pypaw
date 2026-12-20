@@ -1,0 +1,28 @@
+"""Read environments.json (git-ignored): PAW host and instance suffix per environment."""
+
+import json
+import os
+from pathlib import Path
+
+from pypaw.remap import InstanceNaming
+
+
+def load(path="environments.json") -> dict:
+    path = Path(path)
+    if not path.exists():
+        raise SystemExit(f"{path} not found: copy examples/environments.example.json to {path} and edit it")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def naming(config: dict) -> InstanceNaming:
+    envs = config["environments"]
+    return InstanceNaming({name: env.get("suffix", "") for name, env in envs.items()}, config.get("exceptions", {}))
+
+
+def use(config: dict, env: str) -> None:
+    """Point PAW_HOST at the environment's PAW (when environments.json gives one)."""
+    envs = config["environments"]
+    if env not in envs:
+        raise SystemExit(f"unknown environment {env!r}; known: {', '.join(envs)}")
+    if envs[env].get("paw_host"):
+        os.environ["PAW_HOST"] = envs[env]["paw_host"]

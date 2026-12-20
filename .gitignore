@@ -21,3 +21,4 @@ env.sh
 # asset JSON downloaded by examples/inspect_asset.py: company data, keep local
 dumps/
 environments.json
+packages/

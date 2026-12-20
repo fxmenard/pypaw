@@ -1,0 +1,115 @@
+import json
+
+import pytest
+
+from pypaw.exceptions import PAWRestException
+from pypaw.objects import Asset
+from pypaw.package import apply_import, export_package, load_manifest, plan_import
+from pypaw.remap import InstanceNaming
+
+
+class FakeContent:
+    """In-memory Workspace content addressed by path, enough for packages."""
+
+    def __init__(self, items):
+        # path -> {"type", "content", "custom_properties"}
+        self.items = {p.strip("/"): v for p, v in items.items()}
+        self.calls = []
+
+    def _asset(self, path):
+        item = self.items[path]
+        raw = {"id": "id:" + path, "name": path.rsplit("/", 1)[-1], "type": item["type"], "path": "/" + path}
+        if item.get("custom_properties"):
+            raw["custom_properties"] = item["custom_properties"]
+        return Asset.from_dict(raw)
+
+    def get_children(self, folder):
+        folder = folder.strip("/")
+        return [self._asset(p) for p in self.items if p.rpartition("/")[0] == folder]
+
+    def get_by_path(self, path, include_content=False):
+        path = path.strip("/")
+        if path not in self.items:
+            raise PAWRestException("not found", 404)
+        return self._asset(path)
+
+    def get_content(self, asset_id):
+        path = asset_id.removeprefix("id:")
+        if self.items[path].get("locked"):
+            raise PAWRestException("forbidden", 403)
+        return {"@odata.context": "x", **self.items[path]["content"]}
+
+    def create_folder(self, name, parent):
+        self.calls.append(("create-folder", f"{parent}/{name}"))
+        self.items[f"{parent}/{name}"] = {"type": "folder"}
+
+    def create(self, name, asset_type, parent, content=None, **extra):
+        self.calls.append(("create", f"{parent}/{name}", content, extra))
+        self.items[f"{parent}/{name}"] = {"type": asset_type, "content": content, **extra}
+
+    def update(self, asset_id, asset_type, content=None, **extra):
+        self.calls.append(("update", asset_id, content, extra))
+
+
+class FakePAW:
+    def __init__(self, items):
+        self.content = FakeContent(items)
+
+
+SOURCE = {
+    "shared/Sales": {"type": "folder"},
+    "shared/Sales/Plan": {"type": "dashboard", "content": {"w": {"server": "SALESDEV", "cube": "SALESDEV"}}},
+    "shared/Sales/Views": {"type": "folder"},
+    "shared/Sales/Views/By region": {
+        "type": "tm1view",
+        "content": {"v": 1},
+        "custom_properties": {"tm1viewServer": "SALESDEV", "path": "/shared/Sales/Views"},
+    },
+    "shared/Sales/Secret": {"type": "dashboard", "content": {}, "locked": True},
+}
+NAMING = InstanceNaming({"DEV": "DEV", "QAL": "QAL", "PROD": ""})
+
+
+def test_export_writes_manifest_and_one_file_per_asset(tmp_path):
+    result = export_package(FakePAW(SOURCE), "shared/Sales", tmp_path)
+    manifest = load_manifest(tmp_path)
+    assert manifest["folders"] == ["Views"]
+    assert sorted(a["path"] for a in manifest["assets"]) == ["Plan", "Views/By region"]
+    assert manifest["errors"] == [{"path": "Secret", "type": "dashboard", "http_status": 403}]
+    record = json.loads((tmp_path / result.assets[0]["file"]).read_text(encoding="utf-8"))
+    assert "@odata.context" not in record["content"]
+
+
+def test_plan_then_apply_remaps_and_creates(tmp_path):
+    export_package(FakePAW(SOURCE), "shared/Sales", tmp_path)
+    target = FakePAW({"shared": {"type": "folder"}})
+    rename = lambda n: NAMING.rename(n, "QAL")  # noqa: E731
+    actions = plan_import(target, tmp_path, "shared/Sales QAL", rename)
+    assert [(a.kind, a.path) for a in actions] == [
+        ("create-folder", "shared/Sales QAL"),
+        ("create-folder", "shared/Sales QAL/Views"),
+        ("create", "shared/Sales QAL/Plan"),
+        ("create", "shared/Sales QAL/Views/By region"),
+    ]
+    assert [(c.old, c.new) for c in actions[2].changes] == [("SALESDEV", "SALESQAL")]
+    assert target.content.calls == []  # planning writes nothing
+
+    assert apply_import(target, tmp_path, actions, rename) == []
+    created = {c[1]: c for c in target.content.calls if c[0] == "create"}
+    plan = created["shared/Sales QAL/Plan"][2]
+    assert plan["w"] == {"server": "SALESQAL", "cube": "SALESDEV"}  # cube untouched
+    view_props = created["shared/Sales QAL/Views/By region"][3]["custom_properties"]
+    assert view_props == {"tm1viewServer": "SALESQAL"}  # remapped, source path dropped
+
+
+def test_existing_assets_are_skipped_unless_overwrite_and_updates_need_a_backup(tmp_path):
+    export_package(FakePAW(SOURCE), "shared/Sales", tmp_path)
+    target = FakePAW(SOURCE)
+    actions = plan_import(target, tmp_path, "shared/Sales")
+    assert {a.kind for a in actions} == {"skip"}
+    actions = plan_import(target, tmp_path, "shared/Sales", overwrite=True)
+    assert {a.kind for a in actions} == {"update"}
+    with pytest.raises(ValueError):
+        apply_import(target, tmp_path, actions)
+    apply_import(target, tmp_path, actions, backup_dir=tmp_path / "backup")
+    assert (tmp_path / "backup" / actions[0].file).exists()

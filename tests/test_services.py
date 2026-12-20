@@ -37,7 +37,7 @@ def test_create_folder_posts_body(paw):
     responses.post(f"{API}/content/assets", json={"id": "9", "name": "New", "type": "folder"})
     asset = paw.content.create_folder("New", "shared/Finance")
     assert asset.id == "9"
-    assert json.loads(responses.calls[0].request.body) == {"name": "New", "type": "folder", "path": "shared/Finance"}
+    assert json.loads(responses.calls[0].request.body) == {"name": "New", "type": "folder", "path": "/shared/Finance"}
 
 
 @responses.activate
