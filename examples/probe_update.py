@@ -86,6 +86,12 @@ def main(path):
         print(f"    {status}  {label}  {detail}")
         if isinstance(status, int) and 200 <= status < 300:
             accepted = label
+            try:
+                returned = response.json().get("id")
+            except ValueError:
+                returned = None
+            verdict = "same asset" if returned == asset.id else "NOT the same asset"
+            print(f"    id in the answer: {returned} ({verdict})")
             break
 
     if accepted:
