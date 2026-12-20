@@ -17,31 +17,42 @@ from pathlib import Path
 from connect import connect
 
 from pypaw import PAWRestException
+from pypaw.package import resolve_folder_id
 
 DUMPS = Path("dumps")
 
 
 def walk(paw, folder, depth=0, max_depth=20, folder_id=None):
+    if depth == 0 and folder_id is None:
+        try:
+            folder_id = resolve_folder_id(paw, folder)
+        except PAWRestException:
+            folder_id = None
+    yield from _walk(paw, folder, depth, max_depth, folder_id)
+
+
+def _walk(paw, folder, depth, max_depth, folder_id):
     """Yield (path, asset) depth-first; a folder that cannot be read is reported and skipped.
 
     Subfolders are listed by id first: path lookups fail on some PAW versions (or with
     OAuth) below the top level.
     """
+    by_id_error = ""
     try:
         try:
             children = paw.content.get_children_by_id(folder_id) if folder_id else None
-        except PAWRestException:
-            children = None
+        except PAWRestException as e:
+            children, by_id_error = None, f" (by id: HTTP {e.status_code} {e.message[:100]})"
         if children is None:
             children = paw.content.get_children(folder)
     except PAWRestException as e:
-        print(f"    skipped {folder!r}: HTTP {e.status_code} {e.message[:150]}")
+        print(f"    skipped {folder!r}: HTTP {e.status_code} {e.message[:150]}{by_id_error}")
         return
     for child in children:
         path = (child.raw.get("path") or f"{folder.rstrip('/')}/{child.name}").lstrip("/")
         yield path, child
         if child.is_folder and depth < max_depth:
-            yield from walk(paw, path, depth + 1, max_depth, child.id)
+            yield from _walk(paw, path, depth + 1, max_depth, child.id)
 
 
 def main():

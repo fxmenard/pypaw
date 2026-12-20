@@ -116,3 +116,13 @@ def test_existing_assets_are_skipped_unless_overwrite_and_updates_need_a_backup(
         apply_import(target, tmp_path, actions)
     apply_import(target, tmp_path, actions, backup_dir=tmp_path / "backup")
     assert (tmp_path / "backup" / actions[0].file).exists()
+
+
+def test_resolve_folder_id_walks_down_by_name():
+    from pypaw.package import resolve_folder_id
+
+    paw = FakePAW(SOURCE)
+    assert resolve_folder_id(paw, "shared") is None
+    assert resolve_folder_id(paw, "shared/sales/views") == "id:shared/Sales/Views"
+    with pytest.raises(PAWRestException):
+        resolve_folder_id(paw, "shared/Nope")

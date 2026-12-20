@@ -52,6 +52,28 @@ def _file_name(rel_path: str, asset_type: str, taken: set) -> str:
     return name
 
 
+def resolve_folder_id(paw, folder: str) -> Optional[str]:
+    """The id of a nested folder, found by listing from the top level down, by name.
+
+    Path lookups below the top level fail on some PAW versions, and the /pacontent
+    fallback does not accept OAuth tokens; listing a top-level folder and then
+    children by id works with every login mode. ``None`` for a top-level folder.
+    """
+    parts = [p for p in folder.strip("/").split("/") if p]
+    if len(parts) < 2:
+        return None
+    current = paw.content.get_children(parts[0])
+    folder_id = None
+    for depth, name in enumerate(parts[1:], start=1):
+        match = next((c for c in current if c.is_folder and (c.name or "").lower() == name.lower()), None)
+        if match is None:
+            raise PAWRestException(f"folder {'/'.join(parts[: depth + 1])!r} not found", 404)
+        folder_id = match.id
+        if depth < len(parts) - 1:
+            current = paw.content.get_children_by_id(folder_id)
+    return folder_id
+
+
 def walk(paw, folder: str, max_depth: int = 50) -> Iterator[Tuple[str, Asset]]:
     """Yield ``(path, asset)`` for everything under ``folder``, depth first."""
 
@@ -70,7 +92,11 @@ def walk(paw, folder: str, max_depth: int = 50) -> Iterator[Tuple[str, Asset]]:
             if child.is_folder and depth < max_depth:
                 yield from visit(path, child.id, depth + 1)
 
-    yield from visit(folder.strip("/"), None, 0)
+    try:
+        start_id = resolve_folder_id(paw, folder)
+    except PAWRestException:
+        start_id = None  # let the path lookup report the error
+    yield from visit(folder.strip("/"), start_id, 0)
 
 
 def read_content(paw, asset: Asset, path: str) -> Any:
