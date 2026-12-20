@@ -158,6 +158,21 @@ SERVER_VALUE_KEYS = frozenset(
 _HREF_SERVER = re.compile(r"(Servers\(')((?:[^']|'')*)('\))")
 
 
+_COLLECTIONS = ("databases", "servers")
+
+
+def _server_index(items: list):
+    """Index of the instance in a path list such as ``["databases", "SALES", "cubes", "Revenue"]``.
+
+    The instance is the item right after ``databases`` (or ``servers``); a list without
+    that marker has no recognised instance position and is left alone.
+    """
+    for i, item in enumerate(items[:-1]):
+        if isinstance(item, str) and item.lower() in _COLLECTIONS and isinstance(items[i + 1], str):
+            return i + 1
+    return None
+
+
 @dataclass(frozen=True)
 class Change:
     """One planned rewrite: ``old``/``new`` are the whole strings, ``*_instance`` the names."""
@@ -180,7 +195,7 @@ def remap_instances(
 
     Only these are changed: the whole value of a server key (``server``, ``serverName``,
     ``selectedDatabase``, ...), the ``Servers('...')`` segment of an ``href``, and the
-    first item of a ``path`` list. Cube fields, titles, names, folder paths and
+    item after ``databases`` in a ``path`` list. Cube fields, titles, names, folder paths and
     anything else are left alone, even when they equal an instance name.
 
     ``rename`` gets an instance name and returns the new one (or the same).
@@ -215,13 +230,15 @@ def remap_instances(
                         changes.append(Change(sub, value, new, old_name, new_name))
                     touched.add(sub)
                     out[key] = new
-                elif lower == "path" and isinstance(value, list) and value and isinstance(value[0], str):
-                    first = sub + (0,)
-                    new = rename(value[0])
-                    if new != value[0]:
-                        changes.append(Change(first, value[0], new, value[0], new))
-                    touched.add(first)
-                    out[key] = [new] + [visit(v, sub + (i,)) for i, v in enumerate(value[1:], start=1)]
+                elif lower == "path" and isinstance(value, list) and _server_index(value) is not None:
+                    i = _server_index(value)
+                    items = [visit(v, sub + (j,)) for j, v in enumerate(value)]
+                    new = rename(value[i])
+                    if new != value[i]:
+                        changes.append(Change(sub + (i,), value[i], new, value[i], new))
+                    touched.add(sub + (i,))
+                    items[i] = new
+                    out[key] = items
                 else:
                     out[key] = visit(value, sub)
             return out

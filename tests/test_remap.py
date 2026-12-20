@@ -81,7 +81,8 @@ def test_remap_instances_follows_the_conservative_rules():
         "w": {
             "server": "SALESDEV",
             "cube": "SALESDEV",  # a cube named like the instance: untouched
-            "path": ["SALESDEV", "SALESDEV", "View"],  # only the first item
+            "path": ["databases", "SALESDEV", "cubes", "SALESDEV"],  # only the item after "databases"
+            "other": {"path": ["SALESDEV", "x"]},  # no marker: left alone
             "href": "/x/api/v1/Servers('SALESDEV')/Applications('A')/Folders('Export_SALESDEV_files')",
         },
     }
@@ -89,9 +90,10 @@ def test_remap_instances_follows_the_conservative_rules():
     assert new["w"]["server"] == "SALESQAL"
     assert new["tm1"]["sync"]["values"]["book"][0]["serverName"] == "SALESQAL"
     assert new["w"]["cube"] == "SALESDEV"
-    assert new["w"]["path"] == ["SALESQAL", "SALESDEV", "View"]
+    assert new["w"]["path"] == ["databases", "SALESQAL", "cubes", "SALESDEV"]
+    assert new["w"]["other"]["path"] == ["SALESDEV", "x"]
     assert new["w"]["href"] == "/x/api/v1/Servers('SALESQAL')/Applications('A')/Folders('Export_SALESDEV_files')"
     assert new["name"] == "SALESDEV dashboard"
     assert spec["w"]["server"] == "SALESDEV"  # input untouched
     assert len(changes) == 4
-    assert sorted(w.path_str for w in warnings) == ["$.name", "$.w.cube", "$.w.path[1]"]
+    assert sorted(w.path_str for w in warnings) == ["$.name", "$.w.cube", "$.w.other.path[0]", "$.w.path[3]"]

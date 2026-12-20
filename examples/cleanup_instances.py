@@ -112,7 +112,7 @@ def main():
         unresolved[(name, target)] += 1
         return name
 
-    plan, warnings, errors, todo = [], [], [], []
+    plan, warnings, errors, todo, unresolved_rows = [], [], [], [], []
     moves = Counter()
     scanned = 0
     for path, asset in walk(paw, args.folder):
@@ -131,6 +131,10 @@ def main():
         props = asset.raw.get("custom_properties") or {}
         doc = {"content": spec, "custom_properties": props}
         new_doc, changes, refs = remap_instances(doc, rename, known)
+        _, candidates, _ = remap_instances(doc, lambda n: naming.rename(n, args.env))
+        for c in candidates:
+            if c.new_instance.lower() not in on_this_paw and not args.allow_missing:
+                unresolved_rows.append((path, asset.type, fold_path(c.path), c.old_instance, c.new_instance))
         for c in changes:
             plan.append((path, asset.type, c.path_str, c.old_instance, c.new_instance, c.old, c.new))
             moves[(c.old_instance, c.new_instance)] += 1
@@ -150,8 +154,8 @@ def main():
         (f"cleanup_errors_{args.env}.csv", ["asset", "type", "http_status"], errors),
         (
             f"cleanup_unresolved_{args.env}.csv",
-            ["instance", "would_become", "mentions"],
-            [(o, t, n) for (o, t), n in unresolved.most_common()],
+            ["asset", "type", "location", "instance", "would_become"],
+            unresolved_rows,
         ),
     ):
         with (DUMPS / name).open("w", newline="", encoding="utf-8") as f:
