@@ -131,8 +131,36 @@ class ContentService(ObjectService):
     def create_folder(self, name: str, parent_path: str = "shared") -> Asset:
         return self.create(name, "folder", parent_path)
 
+    def _changed_properties(self, asset_id: str, properties: Dict[str, Any]) -> Dict[str, Any]:
+        """The entries of ``properties`` that differ from what the asset holds now."""
+        current = self.get(asset_id).raw
+        changed = {}
+        for key, value in properties.items():
+            now = current.get(key)
+            if isinstance(value, dict) and isinstance(now, dict):
+                if any(now.get(k) != v for k, v in value.items()):
+                    changed[key] = value
+            elif now != value:
+                changed[key] = value
+        return changed
+
     def update(self, asset_id: str, asset_type: str, content: Any = None, **properties) -> None:
-        """Replace an asset's content (and optional properties such as ``custom_properties``)."""
+        """Replace an asset's content (and optional properties such as ``custom_properties``).
+
+        The asset keeps its id, so its permissions and the links to it are kept. Content
+        alone goes to ``PUT assets('<id>')/content``, which PAW accepts with every login
+        mode, OAuth included. Properties that really change need the /pacontent form,
+        which PAW only accepts with a session login.
+        """
+        if properties:
+            properties = self._changed_properties(asset_id, properties)
+        if not properties and content is not None:
+            try:
+                self._rest.PUT(self._path(f"assets('{odata_quote(asset_id)}')/content"), json=clean_content(content))
+                return
+            except PAWRestException as e:
+                if e.status_code not in (404, 405):
+                    raise
         body = dict(properties)
         if content is not None:
             body["content"] = clean_content(content)
@@ -142,9 +170,9 @@ class ContentService(ObjectService):
         except PAWRestException as e:
             if e.status_code == 401:
                 raise PAWRestException(
-                    "PAW refused the update (401). The documented /api/v1/content API has no content "
-                    "update; pypaw uses /pacontent/v1, which needs a session login (user=/password=), "
-                    "not an OAuth token.",
+                    "PAW refused the update (401). Changing properties such as custom_properties "
+                    f"({', '.join(properties) or 'none'}) goes through /pacontent/v1, which needs a "
+                    "session login (user=/password=), not an OAuth token. Nothing was written.",
                     e.status_code,
                     e.reason,
                     e.url,

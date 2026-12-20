@@ -137,3 +137,32 @@ def test_get_children_falls_back_to_pacontent_for_nested_folder(paw):
     responses.get(legacy, json={"value": [{"id": "8", "name": "Q1 Plan", "type": "dashboard"}]})
     children = paw.content.get_children("shared/Sales")
     assert [c.name for c in children] == ["Q1 Plan"]
+
+
+@responses.activate
+def test_update_content_only_uses_the_content_endpoint(paw):
+    responses.put(f"{API}/content/assets('7')/content", status=201, json={"id": "7"})
+    paw.content.update("7", "dashboard", {"a": 1, "@odata.context": "x"})
+    assert len(responses.calls) == 1
+    assert json.loads(responses.calls[0].request.body) == {"a": 1}
+
+
+@responses.activate
+def test_update_with_unchanged_properties_still_uses_the_content_endpoint(paw):
+    responses.get(f"{API}/content/assets('7')", json={"id": "7", "custom_properties": {"s": "X", "path": "/p"}})
+    responses.put(f"{API}/content/assets('7')/content", status=201, json={"id": "7"})
+    paw.content.update("7", "dashboard", {"a": 1}, custom_properties={"s": "X"})
+    assert [c.request.method for c in responses.calls] == ["GET", "PUT"]
+
+
+@responses.activate
+def test_update_with_changed_properties_explains_a_401(paw):
+    responses.get(f"{API}/content/assets('7')", json={"id": "7", "custom_properties": {"s": "X"}})
+    responses.put(f"{API}/content/assets(id='7',type='view')", status=401, json={"authenticate": {}})
+    try:
+        paw.content.update("7", "view", {"a": 1}, custom_properties={"s": "Y"})
+    except Exception as e:  # noqa: BLE001
+        assert "session login" in str(e) and "custom_properties" in str(e)
+    else:
+        raise AssertionError("expected a refusal")
+    assert all("/content')" not in c.request.url for c in responses.calls)

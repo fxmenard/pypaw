@@ -27,6 +27,10 @@ winpty python examples/smoke_test.py # winpty only in Git Bash on Windows
 `connect.py` picks the login mode this way: `PAW_USER` set means session login,
 otherwise OAuth with `PAW_CLIENT_ID`. With neither, it stops with a message.
 
+Both modes can read, create and update asset content. One write needs session login:
+changing an asset's `custom_properties` (PAW only accepts it through the legacy
+/pacontent service). The scripts say so when that happens; nothing is written then.
+
 Set a variable for one command only, so the shell does not stay pointed at another PAW:
 
 ```bash
