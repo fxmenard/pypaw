@@ -60,7 +60,9 @@ def forget_password() -> None:
 
 
 def connect() -> PAWService:
-    host = os.environ["PAW_HOST"]
+    host = os.environ.get("PAW_HOST")
+    if not host:
+        sys.exit("Set PAW_HOST first, or pass --env with a paw_host in environments.json.")
     verify = os.environ.get("PAW_CA_BUNDLE") or True
     if not os.environ.get("PAW_USER"):
         if not os.environ.get("PAW_CLIENT_ID"):

@@ -2,7 +2,7 @@
 
 Usage (same environment variables as smoke_test.py):
 
-    python examples/probe_update.py "shared/Some Folder/Some Book"
+    python examples/probe_update.py "shared/Some Folder/Some Book" [--env ENV]
 
 The documented content API (/api/v1/content) has no update call, and the legacy
 /pacontent service only accepts a browser session. This script reads one asset, saves
@@ -14,11 +14,13 @@ asset's modified date. Still, try it on an asset you own and can restore: the sa
 can be written back with cleanup_instances.py --restore.
 """
 
+import argparse
 import json
 import sys
 import time
 from pathlib import Path
 
+import envconfig
 from connect import connect
 
 from pypaw.package import resolve_folder_id
@@ -100,6 +102,11 @@ def main(path):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit(__doc__)
-    main(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("asset", help="asset path, e.g. shared/Some Folder/Some Book")
+    parser.add_argument("--env", help="environment named in environments.json (sets PAW_HOST)")
+    parser.add_argument("--config", type=Path, default=Path("environments.json"))
+    args = parser.parse_args()
+    if args.env:
+        envconfig.use(envconfig.load(args.config), args.env)
+    main(args.asset)
