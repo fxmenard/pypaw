@@ -67,7 +67,7 @@ def test_session_login_sends_csrf_on_requests():
         headers={"Set-Cookie": "paSession=abc; Path=/", "x-csrf-token": "csrf1"},
         json={},
     )
-    responses.post("https://paw.example.com/api/v1/content/assets", json={"id": "1"})
+    responses.post("https://paw.example.com/api/v1/content/assets(path='shared')/assets", json={"id": "1"})
     paw = PAWService("paw.example.com", user="me", password="pw")
     paw.content.create_folder("X")
     login, create = responses.calls

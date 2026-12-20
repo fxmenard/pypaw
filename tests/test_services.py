@@ -34,10 +34,12 @@ def test_get_books_recursive_walks_folders(paw):
 
 @responses.activate
 def test_create_folder_posts_body(paw):
-    responses.post(f"{API}/content/assets", json={"id": "9", "name": "New", "type": "folder"})
+    responses.post(
+        f"{API}/content/assets(path='shared/Finance')/assets", json={"id": "9", "name": "New", "type": "folder"}
+    )
     asset = paw.content.create_folder("New", "shared/Finance")
     assert asset.id == "9"
-    assert json.loads(responses.calls[0].request.body) == {"name": "New", "type": "folder", "path": "/shared/Finance"}
+    assert json.loads(responses.calls[0].request.body) == {"name": "New", "type": "folder"}
 
 
 @responses.activate

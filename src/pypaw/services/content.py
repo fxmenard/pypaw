@@ -116,10 +116,16 @@ class ContentService(ObjectService):
 
     def create(self, name: str, asset_type: str, parent_path: str = "shared", content: Any = None, **extra) -> Asset:
         """Create an asset (``folder``, ``dashboard``, ...) in ``parent_path``."""
-        body = {"name": name, "type": asset_type, "path": "/" + parent_path.strip("/"), **extra}
+        body = {"name": name, "type": asset_type, **extra}
         if content is not None:
             body["content"] = clean_content(content)
-        response = self._write("POST", "assets", "Assets", body)
+        parent = parent_path.strip("/")
+        try:  # the documented form: POST assets(path='<parent>')/assets
+            response = self._rest.POST(self._path(f"assets(path='{odata_quote(parent)}')/assets"), json=body)
+        except PAWRestException as e:
+            if e.status_code not in (404, 405):
+                raise
+            response = self._write("POST", "assets", "Assets", {**body, "path": "/" + parent})
         return Asset.from_dict(response.json()) if response.content else Asset(name=name, type=asset_type)
 
     def create_folder(self, name: str, parent_path: str = "shared") -> Asset:
@@ -131,7 +137,20 @@ class ContentService(ObjectService):
         if content is not None:
             body["content"] = clean_content(content)
         key = f"(id='{odata_quote(asset_id)}',type='{odata_quote(asset_type)}')"
-        self._write("PUT", f"assets{key}", f"Assets{key}", body, params={"$expand": "content"})
+        try:
+            self._write("PUT", f"assets{key}", f"Assets{key}", body, params={"$expand": "content"})
+        except PAWRestException as e:
+            if e.status_code == 401:
+                raise PAWRestException(
+                    "PAW refused the update (401). The documented /api/v1/content API has no content "
+                    "update; pypaw uses /pacontent/v1, which needs a session login (user=/password=), "
+                    "not an OAuth token.",
+                    e.status_code,
+                    e.reason,
+                    e.url,
+                    e.headers,
+                ) from e
+            raise
 
     def delete(self, asset_id: str) -> None:
         self._rest.DELETE(self._path(f"assets('{odata_quote(asset_id)}')"))
@@ -140,5 +159,5 @@ class ContentService(ObjectService):
         self._rest.DELETE(self._path(f"assets(path='{odata_quote(path)}')"))
 
     def bulk_delete(self, asset_ids: Iterable[str]) -> Any:
-        response = self._rest.POST(self._path("bulkdelete"), json={"ids": list(asset_ids)})
+        response = self._rest.POST(self._path("bulkdelete"), json={"assets": list(asset_ids)})
         return response.json() if response.content else None
