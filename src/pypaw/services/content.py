@@ -105,6 +105,14 @@ class ContentService(ObjectService):
         return self._rest.GET(self._path(f"assets('{odata_quote(asset_id)}')/{suffix}")).json()
 
     # write ----------------------------------------------------------------------------
+    def set_permissions(self, asset_id: str, permissions: Dict[str, Any]) -> None:
+        """Replace an asset's explicit permissions.
+
+        ``permissions`` has the shape PAW returns: ``{"permissions": [{"group": "<id>",
+        "permissions": ["list", "open"]}, ...], "inherit": true}``.
+        """
+        self._rest.PUT(self._path(f"assets('{odata_quote(asset_id)}')/permissions"), json=permissions)
+
     def _write(self, method: str, api_path: str, legacy_path: str, body: dict, params: Optional[dict] = None):
         """Send a write to /api/v1/content, falling back to /pacontent/v1 on 404 or 405."""
         try:

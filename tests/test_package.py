@@ -4,7 +4,9 @@ import pytest
 
 from pypaw.exceptions import PAWRestException
 from pypaw.objects import Asset
+from pypaw.objects.user import Group, User
 from pypaw.package import apply_import, export_package, load_manifest, plan_import
+from pypaw.permissions import Principals
 from pypaw.remap import InstanceNaming
 
 
@@ -51,14 +53,32 @@ class FakeContent:
         assert parent_id in (None, "id:" + parent)
         self.calls.append(("create", f"{parent}/{name}", content, extra))
         self.items[f"{parent}/{name}"] = {"type": asset_type, "content": content, **extra}
+        return self._asset(f"{parent}/{name}")
+
+    def get_permissions(self, asset_id, effective=False):
+        item = self.items[asset_id.removeprefix("id:")]
+        return item.get("effective" if effective else "permissions", {"permissions": [], "inherit": True})
+
+    def set_permissions(self, asset_id, permissions):
+        self.calls.append(("permissions", asset_id.removeprefix("id:"), permissions))
 
     def update(self, asset_id, asset_type, content=None, **extra):
         self.calls.append(("update", asset_id, content, extra))
 
 
 class FakePAW:
-    def __init__(self, items):
+    def __init__(self, items, users=(), groups=()):
         self.content = FakeContent(items)
+        self.users = FakeList(User(id=i, login_id=n) for i, n in users)
+        self.groups = FakeList(Group(id=i, name=n) for i, n in groups)
+
+
+class FakeList:
+    def __init__(self, items):
+        self.items = list(items)
+
+    def get_all(self):
+        return self.items
 
 
 SOURCE = {
@@ -142,3 +162,44 @@ def test_import_works_without_path_lookups_as_under_oauth(tmp_path):
     assert [a.kind for a in actions] == ["create-folder", "create-folder", "create", "create"]
     assert apply_import(target, tmp_path, actions) == []
     assert "shared/Test/Sales copy/Views/By region" in target.content.items
+
+
+def test_permissions_travel_by_name(tmp_path):
+    source_items = {
+        **SOURCE,
+        "shared/Sales": {
+            "type": "folder",
+            "effective": {
+                "permissions": [{"group": "g1", "permissions": ["list", "open"]}, {"user": "u9", "permissions": []}]
+            },
+        },
+        "shared/Sales/Plan": {
+            **SOURCE["shared/Sales/Plan"],
+            "permissions": {"permissions": [{"user": "u1", "permissions": ["list", "open", "write"]}], "inherit": True},
+        },
+    }
+    source = FakePAW(source_items, users=[("u1", "jdoe")], groups=[("g1", "Finance"), ("g2", "Audit")])
+    export_package(source, "shared/Sales", tmp_path, permissions=True)
+    saved = load_manifest(tmp_path)["permissions"]
+    assert saved[""] == {
+        "inherit": False,
+        "entries": [{"group": "Finance", "by": "name", "permissions": ["list", "open"]}],
+        "unknown": [],
+    }
+    assert saved["Plan"]["entries"] == [{"user": "jdoe", "by": "name", "permissions": ["list", "open", "write"]}]
+    assert "Views" not in saved  # nothing explicit there
+
+    target = FakePAW({"shared": {"type": "folder"}}, users=[("U-1", "JDOE")], groups=[])
+    principals = Principals.load(target)
+    actions = plan_import(target, tmp_path, "shared/Sales DEV", principals=principals)
+    perms = [a for a in actions if a.kind == "permissions"]
+    assert [a.path for a in perms] == ["shared/Sales DEV", "shared/Sales DEV/Plan"]
+    assert perms[0].missing == ["group:Finance"] and perms[0].permissions == {"permissions": [], "inherit": True}
+    assert "inheritance kept" in perms[0].note
+    assert apply_import(target, tmp_path, actions) == []
+    sent = [c for c in target.content.calls if c[0] == "permissions"]
+    assert sent[1] == (
+        "permissions",
+        "shared/Sales DEV/Plan",
+        {"permissions": [{"user": "U-1", "permissions": ["list", "open", "write"]}], "inherit": True},
+    )

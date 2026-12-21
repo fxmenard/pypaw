@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Packages can carry permissions (`export_package(..., permissions=True)`, then
+  `plan_import(..., principals=Principals.load(target))`): saved by user login and group
+  name, applied by id on the target, unknown users/groups reported and skipped; the start
+  folder keeps its effective permissions. `ContentService.set_permissions`.
+- `examples/package_export.py --permissions`, `examples/package_import.py --permissions`,
+  `examples/show_permissions.py`, `examples/list_databases.py`.
+
 ### Fixed
 - Package import plans and creates assets by folder id, so it works below the top
   level with OAuth (path lookups there fail on some PAW versions).

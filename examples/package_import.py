@@ -24,6 +24,7 @@ import envconfig
 from connect import connect
 
 from pypaw.package import apply_import, load_manifest, plan_import
+from pypaw.permissions import Principals
 
 DUMPS = Path("dumps")
 
@@ -36,6 +37,7 @@ def main():
     parser.add_argument("--config", default="environments.json")
     parser.add_argument("--overwrite", action="store_true", help="update assets that already exist")
     parser.add_argument("--no-remap", action="store_true", help="import the content unchanged")
+    parser.add_argument("--permissions", action="store_true", help="also apply the permissions saved in the package")
     parser.add_argument("--apply", action="store_true", help="write to PAW (after confirmation)")
     args = parser.parse_args()
 
@@ -52,7 +54,12 @@ def main():
     known = {naming.rename(b, env) for b in bases for env in config["environments"]}
     where = f"{args.env} on {os.environ['PAW_HOST']}"
     print(f"Planning {len(manifest['assets'])} assets from {args.package} into {target!r} ({where})")
-    actions = plan_import(paw, args.package, target, rename, known, overwrite=args.overwrite)
+    principals = None
+    if args.permissions:
+        if "permissions" not in manifest:
+            raise SystemExit("this package has no permissions: export it again with --permissions")
+        principals = Principals.load(paw)
+    actions = plan_import(paw, args.package, target, rename, known, overwrite=args.overwrite, principals=principals)
 
     kinds = Counter(a.kind for a in actions)
     moves = Counter((c.old_instance, c.new_instance) for a in actions for c in a.changes)
@@ -61,16 +68,21 @@ def main():
     plan_file = DUMPS / f"import_plan_{args.env}.csv"
     with plan_file.open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(["action", "path", "type", "remapped", "left_as_is", "note"])
+        writer.writerow(["action", "path", "type", "remapped", "left_as_is", "note", "missing_on_target"])
         for a in actions:
             remapped = "; ".join(f"{c.path_str}: {c.old_instance}->{c.new_instance}" for c in a.changes)
-            writer.writerow([a.kind, a.path, a.type, remapped, len(a.warnings), a.note])
+            writer.writerow([a.kind, a.path, a.type, remapped, len(a.warnings), a.note, "; ".join(a.missing)])
 
     print("\nPlan: " + ", ".join(f"{n} {k}" for k, n in kinds.most_common()))
     for (old, new), n in moves.most_common(20):
         print(f"  {n:>5}  {old} -> {new}")
     if missing:
         print(f"\nWARNING: these target instances do not exist on this PAW: {', '.join(missing)}")
+    absent = Counter(m for a in actions for m in a.missing)
+    if absent:
+        print(f"\nWARNING: {len(absent)} users/groups of the source are unknown on this PAW; their rights are skipped:")
+        for who, n in absent.most_common(15):
+            print(f"  {n:>5}  {who}")
     for a in [a for a in actions if a.kind == "error"][:10]:
         print(f"  error  {a.path}: {a.note}")
     print(f"Details: {plan_file}")
@@ -79,7 +91,7 @@ def main():
         print("\nDry run: nothing was written. Add --apply to import.")
         paw.logout()
         return
-    todo = [a for a in actions if a.kind in ("create-folder", "create", "update")]
+    todo = [a for a in actions if a.kind in ("create-folder", "create", "update", "permissions")]
     answer = input(f"\nWrite {len(todo)} changes to {target!r} on {args.env}? Type yes to continue: ")
     if answer.strip().lower() != "yes":
         print("Cancelled, nothing was written.")

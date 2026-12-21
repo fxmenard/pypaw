@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from pypaw._version import __version__
 from pypaw.exceptions import PAWRestException
 from pypaw.objects import Asset
+from pypaw.permissions import Principals, is_worth_keeping, to_ids, to_names
 from pypaw.remap import Change, Reference, remap_instances
 from pypaw.services.content import clean_content
 
@@ -129,19 +130,42 @@ def export_package(
     folder: str,
     directory: "str | Path",
     progress: Optional[Callable[[int, str], None]] = None,
+    permissions: bool = False,
 ) -> ExportResult:
     """Write every folder and asset under ``folder`` to ``directory`` (created if needed).
 
-    Assets whose content cannot be read are listed in the manifest's ``errors``.
+    Assets whose content cannot be read are listed in the manifest's ``errors``. With
+    ``permissions``, explicit permissions are saved too, by user login and group name
+    (ids differ between PAWs); the start folder keeps its effective permissions, since
+    they usually come from above it.
     """
     directory = Path(directory)
     (directory / "assets").mkdir(parents=True, exist_ok=True)
     result = ExportResult(directory)
     taken: set = set()
+    saved_permissions: Dict[str, Any] = {}
+    principals = Principals.load(paw) if permissions else None
+
+    def keep_permissions(rel: str, asset_id: str, effective: bool = False) -> None:
+        try:
+            document = paw.content.get_permissions(asset_id, effective=effective)
+        except PAWRestException as e:
+            result.errors.append({"path": rel, "type": "permissions", "http_status": e.status_code})
+            return
+        named = to_names(document, principals, inherit=False if effective else None)
+        if is_worth_keeping(named):
+            saved_permissions[rel] = named
+
+    if permissions:
+        root_id = resolve_folder_id(paw, folder)
+        if root_id:
+            keep_permissions("", root_id, effective=True)
     for i, (path, asset) in enumerate(walk(paw, folder), start=1):
         rel = _rel(path, folder)
         if progress:
             progress(i, rel)
+        if permissions:
+            keep_permissions(rel, asset.id)
         if asset.is_folder:
             result.folders.append(rel)
             continue
@@ -175,6 +199,8 @@ def export_package(
         "assets": result.assets,
         "errors": result.errors,
     }
+    if permissions:
+        manifest["permissions"] = saved_permissions
     (directory / "manifest.json").write_text(json.dumps(manifest, indent=1, ensure_ascii=False), encoding="utf-8")
     return result
 
@@ -200,7 +226,7 @@ def _prepare(record: Dict[str, Any], rename: Optional[Callable[[str], str]], kno
 class Action:
     """One step of an import plan."""
 
-    kind: str  # create-folder | create | update | skip | error
+    kind: str  # create-folder | create | update | skip | error | permissions
     path: str  # target path
     type: str = ""
     file: str = ""
@@ -208,6 +234,8 @@ class Action:
     changes: List[Change] = field(default_factory=list)
     warnings: List[Reference] = field(default_factory=list)
     note: str = ""
+    permissions: Optional[Dict[str, Any]] = None  # body for set_permissions, ids of the target
+    missing: List[str] = field(default_factory=list)  # users/groups unknown on the target
 
 
 def load_manifest(directory: "str | Path") -> Dict[str, Any]:
@@ -295,12 +323,16 @@ def plan_import(
     rename: Optional[Callable[[str], str]] = None,
     known: Any = (),
     overwrite: bool = False,
+    principals: Optional[Principals] = None,
 ) -> List[Action]:
     """What importing the package into ``target_folder`` would do. Reads only.
 
     ``rename`` maps an instance name to its name in the target environment (see
     ``pypaw.remap.InstanceNaming``); ``None`` keeps the content unchanged. Existing
-    assets are updated when ``overwrite`` is true, else skipped.
+    assets are updated when ``overwrite`` is true, else skipped. With ``principals``
+    (the target's users and groups), the permissions saved in the package are planned
+    too, as ``permissions`` actions after all the others; users and groups the target
+    lacks are listed in ``missing`` and left out.
     """
     directory = Path(directory)
     manifest = load_manifest(directory)
@@ -331,6 +363,16 @@ def plan_import(
         actions.append(
             Action(kind, path, entry["type"], entry["file"], current.id if current else "", changes, warnings, note)
         )
+    if principals is not None:
+        for rel, named in sorted((manifest.get("permissions") or {}).items(), key=lambda kv: kv[0].count("/")):
+            path = f"{root}/{rel}" if rel else root
+            body, missing = to_ids(named, principals)
+            note = f"{len(body['permissions'])} entries, inherit {'on' if body['inherit'] else 'off'}"
+            if missing and not body["inherit"]:
+                # cutting inheritance with people missing could lock everyone out: keep it
+                body["inherit"] = True
+                note += " (inheritance kept: some users or groups are missing on the target)"
+            actions.append(Action("permissions", path, note=note, permissions=body, missing=missing))
     return actions
 
 
@@ -366,13 +408,21 @@ def apply_import(
                 extra = {"custom_properties": props} if props else {}
                 if action.kind == "create":
                     parent_id = locate.parent_id(action.path)
-                    paw.content.create(name, action.type, parent, content, parent_id=parent_id, **extra)
+                    created = paw.content.create(name, action.type, parent, content, parent_id=parent_id, **extra)
+                    locate.added(action.path, created)
                 else:
                     backup = Path(backup_dir) / action.file
                     backup.parent.mkdir(parents=True, exist_ok=True)
                     current = paw.content.get_content(action.target_id)
                     backup.write_text(json.dumps(current, indent=1, ensure_ascii=False), encoding="utf-8")
                     paw.content.update(action.target_id, action.type, content, **extra)
+            elif action.kind == "permissions":
+                target = locate.find(action.path)
+                if target is None:
+                    action.note = "not found on the target"
+                    failed.append(action)
+                    continue
+                paw.content.set_permissions(target.id, action.permissions)
         except PAWRestException as e:
             action.note = f"HTTP {e.status_code}: {e.message[:200]}"
             failed.append(action)

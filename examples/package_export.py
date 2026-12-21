@@ -27,6 +27,7 @@ def main():
     parser.add_argument("--env", help="environment to read from, as named in environments.json (else PAW_HOST)")
     parser.add_argument("--config", default="environments.json")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--permissions", action="store_true", help="also save explicit permissions, by name")
     args = parser.parse_args()
 
     if args.env:
@@ -40,7 +41,7 @@ def main():
         if i % 25 == 0:
             print(f"    {i} items ... {rel[:80]}")
 
-    result = export_package(paw, args.folder, out, progress)
+    result = export_package(paw, args.folder, out, progress, permissions=args.permissions)
     paw.logout()
     print(f"\nExported {len(result.assets)} assets and {len(result.folders)} folders to {out}")
     if result.errors:

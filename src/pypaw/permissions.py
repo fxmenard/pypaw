@@ -1,0 +1,92 @@
+"""Asset permissions across PAW environments.
+
+PAW lists who may do what on an asset by user and group **id**, and those ids differ
+from one PAW to the next. To carry permissions over, they are translated to names
+(user login, group name) on the source and back to ids on the target.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+KINDS = ("user", "group")
+
+
+@dataclass
+class Principals:
+    """Users and groups of one PAW, by id and by name (names compared without case)."""
+
+    names: Dict[Tuple[str, str], str] = field(default_factory=dict)  # (kind, id) -> name
+    ids: Dict[Tuple[str, str], str] = field(default_factory=dict)  # (kind, name.lower()) -> id
+
+    @classmethod
+    def build(cls, users: Iterable[Any], groups: Iterable[Any]) -> "Principals":
+        principals = cls()
+        for kind, items in (("user", users), ("group", groups)):
+            for item in items:
+                name = (getattr(item, "login_id", None) if kind == "user" else None) or item.name
+                if item.id and name:
+                    principals.names[(kind, item.id)] = name
+                    principals.ids[(kind, name.lower())] = item.id
+        return principals
+
+    @classmethod
+    def load(cls, paw) -> "Principals":
+        return cls.build(paw.users.get_all(), paw.groups.get_all())
+
+    def name(self, kind: str, principal_id: str) -> Optional[str]:
+        return self.names.get((kind, principal_id))
+
+    def id(self, kind: str, name: str) -> Optional[str]:
+        return self.ids.get((kind, name.lower()))
+
+
+def _entries(document: Any) -> List[dict]:
+    entries = document.get("permissions") if isinstance(document, dict) else None
+    return [e for e in entries or [] if isinstance(e, dict)]
+
+
+def _kind(entry: dict) -> Optional[str]:
+    return next((k for k in KINDS if k in entry), None)
+
+
+def to_names(document: Any, principals: Principals, inherit: Optional[bool] = None) -> Dict[str, Any]:
+    """``{"inherit", "entries": [{"group": name, "permissions": [...]}], "unknown": [...]}``.
+
+    Entries without any permission are left out. Ids with no known name (built-in
+    principals such as EVERYONE) are kept as they are, and also listed in ``unknown``.
+    """
+    entries, unknown = [], []
+    for entry in _entries(document):
+        kind, rights = _kind(entry), entry.get("permissions") or []
+        if kind is None or not rights:
+            continue
+        name = principals.name(kind, entry[kind])
+        if name is None:
+            unknown.append(f"{kind}:{entry[kind]}")
+        entries.append({kind: name or entry[kind], "by": "name" if name else "id", "permissions": list(rights)})
+    if inherit is None:
+        inherit = bool(document.get("inherit", True)) if isinstance(document, dict) else True
+    return {"inherit": inherit, "entries": entries, "unknown": unknown}
+
+
+def to_ids(named: Dict[str, Any], principals: Principals) -> Tuple[Dict[str, Any], List[str]]:
+    """The body for ``PUT assets('<id>')/permissions`` and the names not found on this PAW."""
+    entries, missing = [], []
+    for entry in named.get("entries", []):
+        kind = _kind(entry)
+        if kind is None:
+            continue
+        value = entry[kind]
+        target = principals.id(kind, value) if entry.get("by", "name") == "name" else value
+        if target is None:
+            missing.append(f"{kind}:{value}")
+            continue
+        entries.append({kind: target, "permissions": list(entry.get("permissions", []))})
+    return {"permissions": entries, "inherit": bool(named.get("inherit", True))}, missing
+
+
+def is_worth_keeping(named: Dict[str, Any]) -> bool:
+    """Explicit permissions say something only when they list someone or stop inheritance."""
+    return bool(named.get("entries")) or not named.get("inherit", True)
