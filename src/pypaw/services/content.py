@@ -123,6 +123,15 @@ class ContentService(ObjectService):
         "permissions": ["list", "open"]}, ...], "inherit": true}``.
         """
         self._rest.PUT(self._path(f"assets('{odata_quote(asset_id)}')/permissions"), json=permissions)
+        # PAW 2.1.25 answers 200 yet may drop every entry: check what it kept
+        kept = self.get_permissions(asset_id)
+        wanted = {(k, e[k]) for e in permissions.get("permissions", []) for k in ("user", "group") if k in e}
+        stored = {(k, e[k]) for e in (kept or {}).get("permissions", []) for k in ("user", "group") if k in e}
+        if wanted - stored:
+            raise PAWRestException(
+                f"PAW accepted the permissions but kept {len(wanted & stored)} of {len(wanted)} entries",
+                409,
+            )
 
     def _write(self, method: str, api_path: str, legacy_path: str, body: dict, params: Optional[dict] = None):
         """Send a write to /api/v1/content, falling back to /pacontent/v1 on 404 or 405."""

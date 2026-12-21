@@ -196,3 +196,16 @@ def test_principals_come_from_the_content_api(paw):
     principals = Principals.load(paw)
     assert principals.name("user", "a" * 24) == "jdoe"
     assert principals.id("group", "finance") == "b" * 24
+
+
+@responses.activate
+def test_set_permissions_fails_when_paw_drops_the_entries(paw):
+    url = f"{API}/content/assets('7')/permissions"
+    responses.put(url, json={"kind": "c#list"})
+    responses.get(url, json={"permissions": [], "inherit": False})
+    try:
+        paw.content.set_permissions("7", {"permissions": [{"group": "g", "permissions": ["open"]}], "inherit": False})
+    except Exception as e:  # noqa: BLE001
+        assert "kept 0 of 1" in str(e)
+    else:
+        raise AssertionError("expected a failure")

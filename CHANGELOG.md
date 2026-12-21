@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Known issue
+- Writing permissions does not work yet on PAW 2.1.25: `PUT .../permissions` answers
+  200 but keeps only `inherit` and drops every entry. `set_permissions` now checks what
+  PAW kept and fails, and `package_import.py --permissions` is plan-only.
+
 ### Added
 - Packages can carry permissions (`export_package(..., permissions=True)`, then
   `plan_import(..., principals=Principals.load(target))`): saved by user login and group

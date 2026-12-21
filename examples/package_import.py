@@ -124,6 +124,13 @@ def main():
         print(f"  error  {a.path}: {a.note}")
     print(f"Details: {plan_file}")
 
+    if args.apply and args.permissions:
+        # PAW 2.1.25 accepts permission writes but drops their entries (only "inherit" is
+        # applied), which can leave a folder visible to admins only: blocked until solved.
+        raise SystemExit(
+            "--permissions is plan-only for now: PAW drops the entries pypaw writes. "
+            "Run without --apply to see the plan, or import without --permissions."
+        )
     if not args.apply:
         print("\nDry run: nothing was written. Add --apply to import.")
         paw.logout()
