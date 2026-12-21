@@ -14,6 +14,7 @@ The password is never written to a file by these scripts.
 
 import getpass
 import os
+import re
 import sys
 
 from pypaw import PAWAuthenticationException, PAWService
@@ -72,7 +73,8 @@ def connect() -> PAWService:
             host,
             client_id=os.environ["PAW_CLIENT_ID"],
             client_secret=os.environ.get("PAW_CLIENT_SECRET"),
-            token_cache=os.path.expanduser("~/.pypaw/token.json"),
+            # one cache per PAW: a token from one environment is useless on another
+            token_cache=os.path.expanduser(f"~/.pypaw/token_{re.sub(r'[^A-Za-z0-9.-]', '_', host)}.json"),
             verify=verify,
         )
 

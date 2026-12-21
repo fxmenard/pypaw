@@ -46,15 +46,16 @@ macOS Keychain, Secret Service). The scripts offer to save it after you type it;
 
 ## OAuth token cache
 
-OAuth tokens are cached in `~/.pypaw/token.json` so the browser opens only when the
-refresh token expires. Delete the file to sign in again. The OAuth client's redirect
+OAuth tokens are cached in `~/.pypaw/token_<host>.json`, one file per PAW, so the
+browser opens only when the refresh token expires. Delete the file to sign in again. The OAuth client's redirect
 URI must be exactly `http://localhost:8765/callback`.
 
 ## environments.json
 
 The cleanup and package scripts (`cleanup_instances.py`, `package_export.py`,
 `package_import.py`) take `--env NAME` and read `environments.json` at the repository
-root: the PAW host and the instance-name suffix of each environment. Copy
+root: the PAW host and the instance-name suffix of each environment, and optionally
+`oauth_client_id` (each PAW has its own OAuth client; it sets `PAW_CLIENT_ID`). Copy
 `examples/environments.example.json` and edit it. The file is git-ignored.
 
 ```json

@@ -1,7 +1,7 @@
 {
-  "_comment": "Copy to environments.json (git-ignored) and fill in your own hosts and suffixes.",
+  "_comment": "Copy to environments.json (git-ignored) and fill in your own hosts and suffixes. oauth_client_id is optional: each PAW has its own OAuth client.",
   "environments": {
-    "DEV":  {"paw_host": "paw-dev.example.com:443",  "suffix": "DEV"},
+    "DEV":  {"paw_host": "paw-dev.example.com:443",  "suffix": "DEV", "oauth_client_id": ""},
     "QAL":  {"paw_host": "paw-qal.example.com:443",  "suffix": "QAL"},
     "PROD": {"paw_host": "paw.example.com:443",      "suffix": ""}
   },

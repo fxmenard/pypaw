@@ -88,6 +88,8 @@ def main():
     naming = InstanceNaming({name: env.get("suffix", "") for name, env in envs.items()}, config.get("exceptions", {}))
     if envs[args.env].get("paw_host"):
         os.environ["PAW_HOST"] = envs[args.env]["paw_host"]
+    if envs[args.env].get("oauth_client_id"):
+        os.environ["PAW_CLIENT_ID"] = envs[args.env]["oauth_client_id"]
 
     paw = connect()
     if args.restore:

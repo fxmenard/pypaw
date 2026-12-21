@@ -20,9 +20,11 @@ def naming(config: dict) -> InstanceNaming:
 
 
 def use(config: dict, env: str) -> None:
-    """Point PAW_HOST at the environment's PAW (when environments.json gives one)."""
+    """Point PAW_HOST (and PAW_CLIENT_ID) at the environment's PAW, when environments.json gives them."""
     envs = config["environments"]
     if env not in envs:
         raise SystemExit(f"unknown environment {env!r}; known: {', '.join(envs)}")
     if envs[env].get("paw_host"):
         os.environ["PAW_HOST"] = envs[env]["paw_host"]
+    if envs[env].get("oauth_client_id"):
+        os.environ["PAW_CLIENT_ID"] = envs[env]["oauth_client_id"]
