@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Package import plans and creates assets by folder id, so it works below the top
+  level with OAuth (path lookups there fail on some PAW versions).
+
 ## [0.1.0a1] - 2026-12-20
 
 First public alpha.

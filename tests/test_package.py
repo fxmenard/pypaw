@@ -42,11 +42,13 @@ class FakeContent:
             raise PAWRestException("forbidden", 403)
         return {"@odata.context": "x", **self.items[path]["content"]}
 
-    def create_folder(self, name, parent):
+    def create_folder(self, name, parent, parent_id=None):
         self.calls.append(("create-folder", f"{parent}/{name}"))
         self.items[f"{parent}/{name}"] = {"type": "folder"}
+        return self._asset(f"{parent}/{name}")
 
-    def create(self, name, asset_type, parent, content=None, **extra):
+    def create(self, name, asset_type, parent, content=None, parent_id=None, **extra):
+        assert parent_id in (None, "id:" + parent)
         self.calls.append(("create", f"{parent}/{name}", content, extra))
         self.items[f"{parent}/{name}"] = {"type": asset_type, "content": content, **extra}
 
@@ -126,3 +128,17 @@ def test_resolve_folder_id_walks_down_by_name():
     assert resolve_folder_id(paw, "shared/sales/views") == "id:shared/Sales/Views"
     with pytest.raises(PAWRestException):
         resolve_folder_id(paw, "shared/Nope")
+
+
+def test_import_works_without_path_lookups_as_under_oauth(tmp_path):
+    export_package(FakePAW(SOURCE), "shared/Sales", tmp_path)
+    target = FakePAW({"shared": {"type": "folder"}, "shared/Test": {"type": "folder"}})
+
+    def refused(path, include_content=False):
+        raise PAWRestException("login required", 401)
+
+    target.content.get_by_path = refused
+    actions = plan_import(target, tmp_path, "shared/Test/Sales copy")
+    assert [a.kind for a in actions] == ["create-folder", "create-folder", "create", "create"]
+    assert apply_import(target, tmp_path, actions) == []
+    assert "shared/Test/Sales copy/Views/By region" in target.content.items

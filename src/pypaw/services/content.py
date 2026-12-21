@@ -114,22 +114,47 @@ class ContentService(ObjectService):
                 raise
         return self._rest.request(method, f"{self._rest.root_url}/pacontent/v1/{legacy_path}", json=body, params=params)
 
-    def create(self, name: str, asset_type: str, parent_path: str = "shared", content: Any = None, **extra) -> Asset:
-        """Create an asset (``folder``, ``dashboard``, ...) in ``parent_path``."""
+    def create(
+        self,
+        name: str,
+        asset_type: str,
+        parent_path: str = "shared",
+        content: Any = None,
+        parent_id: Optional[str] = None,
+        **extra,
+    ) -> Asset:
+        """Create an asset (``folder``, ``dashboard``, ...) in ``parent_path``.
+
+        Give ``parent_id`` when known: below the top level, path forms fail on some PAW
+        versions and their /pacontent fallback refuses OAuth tokens.
+        """
         body = {"name": name, "type": asset_type, **extra}
         if content is not None:
             body["content"] = clean_content(content)
         parent = parent_path.strip("/")
-        try:  # the documented form: POST assets(path='<parent>')/assets
-            response = self._rest.POST(self._path(f"assets(path='{odata_quote(parent)}')/assets"), json=body)
-        except PAWRestException as e:
-            if e.status_code not in (404, 405):
-                raise
+        attempts = []
+        if parent_id:
+            attempts.append(f"assets('{odata_quote(parent_id)}')/assets")
+        attempts.append(f"assets(path='{odata_quote(parent)}')/assets")  # the documented form
+        response = None
+        for api_path in attempts:
+            try:
+                response = self._rest.POST(self._path(api_path), json=body)
+                break
+            except PAWRestException as e:
+                if e.status_code not in (404, 405):
+                    raise
+        if response is None:
             response = self._write("POST", "assets", "Assets", {**body, "path": "/" + parent})
-        return Asset.from_dict(response.json()) if response.content else Asset(name=name, type=asset_type)
+        if not response.content:
+            return Asset(name=name, type=asset_type)
+        try:
+            return Asset.from_dict(response.json())
+        except ValueError:
+            return Asset(name=name, type=asset_type)
 
-    def create_folder(self, name: str, parent_path: str = "shared") -> Asset:
-        return self.create(name, "folder", parent_path)
+    def create_folder(self, name: str, parent_path: str = "shared", parent_id: Optional[str] = None) -> Asset:
+        return self.create(name, "folder", parent_path, parent_id=parent_id)
 
     def _changed_properties(self, asset_id: str, properties: Dict[str, Any]) -> Dict[str, Any]:
         """The entries of ``properties`` that differ from what the asset holds now."""

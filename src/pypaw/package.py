@@ -217,13 +217,75 @@ def load_manifest(directory: "str | Path") -> Dict[str, Any]:
     return manifest
 
 
-def _existing(paw, path: str) -> Optional[Asset]:
-    try:
-        return paw.content.get_by_path(path)
-    except PAWRestException as e:
-        if e.status_code == 404:
+class _Locator:
+    """Finds assets by path through listings by id, which work with every login mode.
+
+    Path lookups below the top level fail on some PAW versions, and their /pacontent
+    fallback refuses OAuth tokens; listing children by id does not. Listings are cached
+    and kept up to date with what an import creates.
+    """
+
+    _MISSING = object()
+
+    def __init__(self, paw):
+        self._paw = paw
+        self._ids: Dict[str, Any] = {}
+        self._children: Dict[str, List[Asset]] = {}
+
+    @staticmethod
+    def _key(path: str) -> str:
+        return path.strip("/").lower()
+
+    def folder_id(self, path: str) -> Any:
+        """The folder's id; ``None`` for a top-level folder; ``_MISSING`` if absent."""
+        path = path.strip("/")
+        if "/" not in path:
             return None
-        raise
+        key = self._key(path)
+        if key not in self._ids:
+            match = self.find(path)
+            self._ids[key] = match.id if match is not None and match.is_folder else self._MISSING
+        return self._ids[key]
+
+    def children(self, path: str) -> List[Asset]:
+        path = path.strip("/")
+        key = self._key(path)
+        if key not in self._children:
+            folder_id = self.folder_id(path)
+            if folder_id is self._MISSING:
+                self._children[key] = []
+            elif folder_id is None:
+                try:
+                    self._children[key] = self._paw.content.get_children(path)
+                except PAWRestException as e:
+                    if e.status_code != 404:
+                        raise
+                    self._children[key] = []
+            else:
+                self._children[key] = self._paw.content.get_children_by_id(folder_id)
+        return self._children[key]
+
+    def find(self, path: str) -> Optional[Asset]:
+        parent, _, name = path.strip("/").rpartition("/")
+        if not parent:
+            return None
+        return next((c for c in self.children(parent) if (c.name or "").lower() == name.lower()), None)
+
+    def parent_id(self, path: str) -> Optional[str]:
+        """The id to create ``path`` under, when known."""
+        folder_id = self.folder_id(path.strip("/").rpartition("/")[0])
+        return None if folder_id is self._MISSING else folder_id
+
+    def added(self, path: str, asset: Optional[Asset]) -> None:
+        parent = path.strip("/").rpartition("/")[0]
+        if asset is not None and asset.id:
+            self.children(parent).append(asset)
+            if asset.is_folder:
+                self._ids[self._key(path)] = asset.id
+                self._children[self._key(path)] = []
+        else:  # no id in PAW's answer: forget what we knew, list again when needed
+            self._children.pop(self._key(parent), None)
+            self._ids.pop(self._key(path), None)
 
 
 def plan_import(
@@ -244,19 +306,20 @@ def plan_import(
     manifest = load_manifest(directory)
     root = target_folder.strip("/")
     actions: List[Action] = []
+    locate = _Locator(paw)
 
-    if _existing(paw, root) is None:
+    if "/" in root and locate.find(root) is None:
         actions.append(Action("create-folder", root, "folder"))
     for rel in sorted(manifest["folders"], key=lambda p: p.count("/")):
         path = f"{root}/{rel}"
-        if _existing(paw, path) is None:
+        if locate.find(path) is None:
             actions.append(Action("create-folder", path, "folder"))
 
     for entry in manifest["assets"]:
         path = f"{root}/{entry['path']}"
         record = json.loads((directory / entry["file"]).read_text(encoding="utf-8"))
         _, _, changes, warnings = _prepare(record, rename, known)
-        current = _existing(paw, path)
+        current = locate.find(path)
         if current is None:
             kind, note = "create", ""
         elif (current.type or "").lower() != (entry["type"] or "").lower():
@@ -288,19 +351,22 @@ def apply_import(
     if any(a.kind == "update" for a in actions) and backup_dir is None:
         raise ValueError("backup_dir is required to update existing assets")
     failed: List[Action] = []
+    locate = _Locator(paw)
     for i, action in enumerate(actions, start=1):
         if progress:
             progress(i, action)
         parent, _, name = action.path.rpartition("/")
         try:
             if action.kind == "create-folder":
-                paw.content.create_folder(name, parent)
+                folder = paw.content.create_folder(name, parent, parent_id=locate.parent_id(action.path))
+                locate.added(action.path, folder)
             elif action.kind in ("create", "update"):
                 record = json.loads((directory / action.file).read_text(encoding="utf-8"))
                 content, props, _, _ = _prepare(record, rename)
                 extra = {"custom_properties": props} if props else {}
                 if action.kind == "create":
-                    paw.content.create(name, action.type, parent, content, **extra)
+                    parent_id = locate.parent_id(action.path)
+                    paw.content.create(name, action.type, parent, content, parent_id=parent_id, **extra)
                 else:
                     backup = Path(backup_dir) / action.file
                     backup.parent.mkdir(parents=True, exist_ok=True)

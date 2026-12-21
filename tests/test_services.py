@@ -176,3 +176,11 @@ def test_update_falls_back_to_pacontent_when_the_content_endpoint_is_refused(paw
     responses.put(legacy, json={"id": "7"})
     paw.content.update("7", "dashboard", {"a": 1})
     assert json.loads(responses.calls[-1].request.body) == {"content": {"a": 1}}
+
+
+@responses.activate
+def test_create_under_a_parent_id_falls_back_to_the_path_form(paw):
+    responses.post(f"{API}/content/assets('42')/assets", status=404)
+    responses.post(f"{API}/content/assets(path='shared/A')/assets", json={"id": "9", "name": "B", "type": "folder"})
+    assert paw.content.create_folder("B", "shared/A", parent_id="42").id == "9"
+    assert len(responses.calls) == 2
