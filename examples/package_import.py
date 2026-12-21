@@ -15,6 +15,7 @@ before being replaced. Cubes, titles and folder names are never rewritten.
 
 import argparse
 import csv
+import os
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -49,7 +50,8 @@ def main():
     databases = {d.name for d in paw.databases.get_all() if d.name}
     bases = {naming.split(n)[0] for n in databases}
     known = {naming.rename(b, env) for b in bases for env in config["environments"]}
-    print(f"Planning {len(manifest['assets'])} assets from {args.package} into {target!r} ({args.env})")
+    where = f"{args.env} on {os.environ['PAW_HOST']}"
+    print(f"Planning {len(manifest['assets'])} assets from {args.package} into {target!r} ({where})")
     actions = plan_import(paw, args.package, target, rename, known, overwrite=args.overwrite)
 
     kinds = Counter(a.kind for a in actions)

@@ -24,7 +24,9 @@ def use(config: dict, env: str) -> None:
     envs = config["environments"]
     if env not in envs:
         raise SystemExit(f"unknown environment {env!r}; known: {', '.join(envs)}")
-    if envs[env].get("paw_host"):
-        os.environ["PAW_HOST"] = envs[env]["paw_host"]
+    if not envs[env].get("paw_host"):
+        # never fall back silently to PAW_HOST: it may point at another environment's PAW
+        raise SystemExit(f"environments.json gives no paw_host for {env}: fill it in first")
+    os.environ["PAW_HOST"] = envs[env]["paw_host"]
     if envs[env].get("oauth_client_id"):
         os.environ["PAW_CLIENT_ID"] = envs[env]["oauth_client_id"]

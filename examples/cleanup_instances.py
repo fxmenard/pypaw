@@ -86,8 +86,9 @@ def main():
     if args.env not in envs:
         raise SystemExit(f"unknown environment {args.env!r}; known: {', '.join(envs)}")
     naming = InstanceNaming({name: env.get("suffix", "") for name, env in envs.items()}, config.get("exceptions", {}))
-    if envs[args.env].get("paw_host"):
-        os.environ["PAW_HOST"] = envs[args.env]["paw_host"]
+    if not envs[args.env].get("paw_host"):
+        raise SystemExit(f"environments.json gives no paw_host for {args.env}: fill it in first")
+    os.environ["PAW_HOST"] = envs[args.env]["paw_host"]
     if envs[args.env].get("oauth_client_id"):
         os.environ["PAW_CLIENT_ID"] = envs[args.env]["oauth_client_id"]
 
