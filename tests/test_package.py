@@ -69,8 +69,13 @@ class FakeContent:
 class FakePAW:
     def __init__(self, items, users=(), groups=()):
         self.content = FakeContent(items)
-        self.users = FakeList(User(id=i, login_id=n) for i, n in users)
-        self.groups = FakeList(Group(id=i, name=n) for i, n in groups)
+        # user admin ids differ from the ids permissions use; wa-user-id links them
+        self.users = FakeList(User(id="wa-" + i, login_id=n) for i, n in users)
+        self.groups = FakeList(Group(id="wa-" + i, name=n) for i, n in groups)
+        self.content.get_principals = lambda: {
+            "users": [{"id": i, "name": f"Display {n}", "wa-user-id": "wa-" + i} for i, n in users],
+            "groups": [{"id": i, "name": n} for i, n in groups],
+        }
 
 
 class FakeList:

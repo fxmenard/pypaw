@@ -56,7 +56,27 @@ class Principals:
 
     @classmethod
     def load(cls, paw) -> "Principals":
-        return cls.build(paw.users.get_all(), paw.groups.get_all())
+        """Users and groups under the ids asset permissions use.
+
+        Users are named by their login (from the user admin API, matched on
+        ``wa-user-id``), falling back on their display name; groups by their name.
+        """
+        listed = paw.content.get_principals()
+        try:
+            logins = {u.id: u.login_id for u in paw.users.get_all() if u.id and u.login_id}
+        except Exception:  # noqa: BLE001 (logins only refine the names)
+            logins = {}
+        principals = cls()
+        for kind, items in (("user", listed["users"]), ("group", listed["groups"])):
+            for item in items:
+                principal_id = item.get("id")
+                name = (logins.get(item.get("wa-user-id")) if kind == "user" else None) or item.get("name")
+                if not principal_id or not name:
+                    continue
+                principals.names[(kind, principal_id)] = name
+                principals.ids.setdefault((kind, name.lower()), principal_id)
+                principals.all_ids.add((kind, principal_id))
+        return principals
 
     def name(self, kind: str, principal_id: str) -> Optional[str]:
         return self.names.get((kind, principal_id))

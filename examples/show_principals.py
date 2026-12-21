@@ -34,7 +34,7 @@ def main():
         if items:
             print(f"\nFirst {label}, as PAW sends it:")
             print(json.dumps(items[0].raw, indent=1, ensure_ascii=False)[:1500])
-    principals = Principals.build(users, groups)
+    principals = Principals.load(paw)  # the ids asset permissions use
     for wanted in args.find:
         hits = [
             f"{kind} {principals.name(kind, wanted)}" for kind in ("user", "group") if principals.name(kind, wanted)

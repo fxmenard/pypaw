@@ -104,6 +104,17 @@ class ContentService(ObjectService):
         suffix = "effectivepermissions" if effective else "permissions"
         return self._rest.GET(self._path(f"assets('{odata_quote(asset_id)}')/{suffix}")).json()
 
+    def get_principals(self) -> Dict[str, List[Dict[str, Any]]]:
+        """The users and groups as asset permissions name them.
+
+        ``{"users": [{"id", "name", "wa-user-id"}], "groups": [{"id", "name"}]}``. These
+        ids differ from the user admin API's; ``wa-user-id`` is the user admin id.
+        """
+        return {
+            "users": value_list(self._rest.GET(self._path("users")).json()),
+            "groups": value_list(self._rest.GET(self._path("groups")).json()),
+        }
+
     # write ----------------------------------------------------------------------------
     def set_permissions(self, asset_id: str, permissions: Dict[str, Any]) -> None:
         """Replace an asset's explicit permissions.

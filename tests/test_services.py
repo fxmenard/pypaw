@@ -184,3 +184,15 @@ def test_create_under_a_parent_id_falls_back_to_the_path_form(paw):
     responses.post(f"{API}/content/assets(path='shared/A')/assets", json={"id": "9", "name": "B", "type": "folder"})
     assert paw.content.create_folder("B", "shared/A", parent_id="42").id == "9"
     assert len(responses.calls) == 2
+
+
+@responses.activate
+def test_principals_come_from_the_content_api(paw):
+    responses.get(f"{API}/content/users", json={"value": [{"id": "a" * 24, "name": "J Doe", "wa-user-id": "W1"}]})
+    responses.get(f"{API}/content/groups", json={"value": [{"id": "b" * 24, "name": "Finance"}]})
+    responses.get(f"{API}/useradmin/users", json={"users": [{"id": "W1", "loginId": "jdoe"}], "totalCount": 1})
+    from pypaw.permissions import Principals
+
+    principals = Principals.load(paw)
+    assert principals.name("user", "a" * 24) == "jdoe"
+    assert principals.id("group", "finance") == "b" * 24
