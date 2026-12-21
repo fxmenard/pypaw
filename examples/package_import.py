@@ -11,6 +11,14 @@ skip, and every instance reference rewritten, e.g. SALESDEV -> SALESQAL) is prin
 and saved to dumps/import_plan_<ENV>.csv. Existing assets are skipped unless
 --overwrite; their current content is then backed up to dumps/import_backup_<time>/
 before being replaced. Cubes, titles and folder names are never rewritten.
+
+With --permissions, the permissions saved by package_export.py --permissions are
+applied by user login and group name; users and groups missing on the target are
+reported and skipped (create them with the user sync, not here). For assets that
+already exist on the target, --permissions-mode decides: new (default) keeps their
+permissions, merge adds the package's without removing any, replace copies them
+exactly. --groups-only skips rights given to individual users. Permissions changed on
+existing assets are backed up first; put them back with --restore-permissions DIR.
 """
 
 import argparse
@@ -23,7 +31,7 @@ from pathlib import Path
 import envconfig
 from connect import connect
 
-from pypaw.package import apply_import, load_manifest, plan_import
+from pypaw.package import apply_import, load_manifest, plan_import, restore_permissions
 from pypaw.permissions import Principals
 
 DUMPS = Path("dumps")
@@ -31,19 +39,37 @@ DUMPS = Path("dumps")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("package", type=Path)
+    parser.add_argument("package", type=Path, nargs="?")
     parser.add_argument("--env", required=True, help="target environment, as named in environments.json")
     parser.add_argument("--to", help="target folder (default: the folder the package was exported from)")
     parser.add_argument("--config", default="environments.json")
     parser.add_argument("--overwrite", action="store_true", help="update assets that already exist")
     parser.add_argument("--no-remap", action="store_true", help="import the content unchanged")
     parser.add_argument("--permissions", action="store_true", help="also apply the permissions saved in the package")
+    parser.add_argument(
+        "--permissions-mode",
+        choices=("new", "merge", "replace"),
+        default="new",
+        help="for assets that already exist: keep their permissions (new), add (merge) or copy exactly (replace)",
+    )
+    parser.add_argument("--groups-only", action="store_true", help="skip rights given to individual users")
+    parser.add_argument("--restore-permissions", type=Path, metavar="BACKUP_DIR", help="undo permission changes")
     parser.add_argument("--apply", action="store_true", help="write to PAW (after confirmation)")
     args = parser.parse_args()
 
     config = envconfig.load(args.config)
     envconfig.use(config, args.env)
     naming = envconfig.naming(config)
+    if args.restore_permissions:
+        paw = connect()
+        failed = restore_permissions(paw, args.restore_permissions)
+        paw.logout()
+        print(f"Permissions restored from {args.restore_permissions}; {len(failed)} failed")
+        for path in failed:
+            print(f"  failed {path}")
+        return
+    if args.package is None:
+        parser.error("the package directory is required")
     manifest = load_manifest(args.package)
     target = args.to or manifest["source_folder"]
     rename = None if args.no_remap else (lambda n: naming.rename(n, args.env))
@@ -59,7 +85,17 @@ def main():
         if "permissions" not in manifest:
             raise SystemExit("this package has no permissions: export it again with --permissions")
         principals = Principals.load(paw)
-    actions = plan_import(paw, args.package, target, rename, known, overwrite=args.overwrite, principals=principals)
+    actions = plan_import(
+        paw,
+        args.package,
+        target,
+        rename,
+        known,
+        overwrite=args.overwrite,
+        principals=principals,
+        permission_mode=args.permissions_mode,
+        users=not args.groups_only,
+    )
 
     kinds = Counter(a.kind for a in actions)
     moves = Counter((c.old_instance, c.new_instance) for a in actions for c in a.changes)
@@ -92,8 +128,12 @@ def main():
         paw.logout()
         return
     todo = [a for a in actions if a.kind in ("create-folder", "create", "update", "permissions")]
-    answer = input(f"\nWrite {len(todo)} changes to {target!r} on {args.env}? Type yes to continue: ")
-    if answer.strip().lower() != "yes":
+    expected = "yes"
+    is_prod = config["environments"][args.env].get("suffix", "") == ""
+    if is_prod and args.permissions and args.permissions_mode == "replace":
+        expected = args.env  # replacing permissions in production: type its name, not just yes
+    answer = input(f"\nWrite {len(todo)} changes to {target!r} on {args.env}? Type {expected} to continue: ")
+    if answer.strip().lower() != expected.lower():
         print("Cancelled, nothing was written.")
         paw.logout()
         return
@@ -108,8 +148,10 @@ def main():
     print(f"\nDone: {len(todo) - len(failed)} written, {len(failed)} failed")
     for a in failed[:20]:
         print(f"  {a.kind} {a.path}: {a.note}")
-    if kinds["update"]:
-        print(f"Previous versions of updated assets: {backup}")
+    if kinds["update"] or any(a.kind == "permissions" and a.target_id for a in todo):
+        print(f"Previous versions saved in {backup}")
+        if (backup / "permissions").exists():
+            print(f"Undo permission changes with: --env {args.env} --restore-permissions {backup}")
 
 
 if __name__ == "__main__":

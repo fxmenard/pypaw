@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
   `plan_import(..., principals=Principals.load(target))`): saved by user login and group
   name, applied by id on the target, unknown users/groups reported and skipped; the start
   folder keeps its effective permissions. `ContentService.set_permissions`.
+  Existing assets keep their permissions unless `permission_mode="merge"` (add, never
+  remove) or `"replace"`; `users=False` keeps group rights only; changes to existing
+  assets are backed up and undone with `restore_permissions`. Inheritance is never cut
+  when users or groups are missing on the target.
 - `examples/package_export.py --permissions`, `examples/package_import.py --permissions`,
   `examples/show_permissions.py`, `examples/list_databases.py`.
 

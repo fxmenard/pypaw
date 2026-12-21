@@ -203,3 +203,78 @@ def test_permissions_travel_by_name(tmp_path):
         "shared/Sales DEV/Plan",
         {"permissions": [{"user": "U-1", "permissions": ["list", "open", "write"]}], "inherit": True},
     )
+
+
+def _package_with_rights(tmp_path):
+    items = {
+        **SOURCE,
+        "shared/Sales/Plan": {
+            **SOURCE["shared/Sales/Plan"],
+            "permissions": {
+                "permissions": [
+                    {"group": "g1", "permissions": ["list", "open", "write"]},
+                    {"user": "u1", "permissions": ["list", "open"]},
+                ],
+                "inherit": True,
+            },
+        },
+    }
+    source = FakePAW(items, users=[("u1", "jdoe")], groups=[("g1", "Finance")])
+    export_package(source, "shared/Sales", tmp_path, permissions=True)
+
+
+def _target():
+    items = {
+        "shared": {"type": "folder"},
+        "shared/Sales": {"type": "folder"},
+        "shared/Sales/Plan": {
+            "type": "dashboard",
+            "content": {},
+            "permissions": {"permissions": [{"group": "T-2", "permissions": ["list"]}], "inherit": True},
+        },
+    }
+    return FakePAW(items, users=[("T-U1", "jdoe")], groups=[("T-1", "Finance"), ("T-2", "Audit")])
+
+
+def _plan_rights(target, tmp_path, **options):
+    actions = plan_import(target, tmp_path, "shared/Sales", principals=Principals.load(target), **options)
+    return [a for a in actions if a.type == "permissions" and a.path.endswith("Plan")]
+
+
+def test_existing_assets_keep_their_rights_by_default(tmp_path):
+    _package_with_rights(tmp_path)
+    [action] = _plan_rights(_target(), tmp_path)
+    assert action.kind == "skip" and "kept" in action.note
+
+
+def test_merge_adds_without_removing_and_backs_up_then_restores(tmp_path):
+    from pypaw.package import restore_permissions
+
+    _package_with_rights(tmp_path)
+    target = _target()
+    [action] = _plan_rights(target, tmp_path, permission_mode="merge", users=False)
+    assert action.kind == "permissions"
+    assert action.permissions == {
+        "permissions": [
+            {"group": "T-2", "permissions": ["list"]},
+            {"group": "T-1", "permissions": ["list", "open", "write"]},
+        ],
+        "inherit": True,
+    }
+    assert apply_import(target, tmp_path, [action], backup_dir=tmp_path / "bk") == []
+    assert restore_permissions(target, tmp_path / "bk") == []
+    restored = target.content.calls[-1]
+    assert restored == (
+        "permissions",
+        "shared/Sales/Plan",
+        {"permissions": [{"group": "T-2", "permissions": ["list"]}], "inherit": True},
+    )
+
+
+def test_replace_copies_exactly(tmp_path):
+    _package_with_rights(tmp_path)
+    [action] = _plan_rights(_target(), tmp_path, permission_mode="replace")
+    assert action.permissions["permissions"] == [
+        {"group": "T-1", "permissions": ["list", "open", "write"]},
+        {"user": "T-U1", "permissions": ["list", "open"]},
+    ]

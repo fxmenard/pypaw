@@ -90,3 +90,41 @@ def to_ids(named: Dict[str, Any], principals: Principals) -> Tuple[Dict[str, Any
 def is_worth_keeping(named: Dict[str, Any]) -> bool:
     """Explicit permissions say something only when they list someone or stop inheritance."""
     return bool(named.get("entries")) or not named.get("inherit", True)
+
+
+def groups_only(named: Dict[str, Any]) -> Dict[str, Any]:
+    """The same permissions without the entries given to individual users."""
+    return {**named, "entries": [e for e in named.get("entries", []) if "user" not in e]}
+
+
+def merge(current: Any, wanted: Dict[str, Any]) -> Dict[str, Any]:
+    """``wanted`` added to the ``current`` explicit permissions; nothing is removed.
+
+    A principal in both keeps the union of its rights; inheritance stays as it is on
+    the target.
+    """
+    merged: List[dict] = []
+    index: Dict[Tuple[str, str], dict] = {}
+    for entry in _entries(current) + list(wanted.get("permissions", [])):
+        kind = _kind(entry)
+        if kind is None:
+            continue
+        key = (kind, entry[kind])
+        if key in index:
+            rights = index[key]["permissions"]
+            rights.extend(r for r in entry.get("permissions") or [] if r not in rights)
+        else:
+            index[key] = {kind: entry[kind], "permissions": list(entry.get("permissions") or [])}
+            merged.append(index[key])
+    inherit = bool(current.get("inherit", True)) if isinstance(current, dict) else True
+    return {"permissions": merged, "inherit": inherit}
+
+
+def same(current: Any, body: Dict[str, Any]) -> bool:
+    """Whether ``body`` would change nothing on an asset whose permissions are ``current``."""
+
+    def norm(entries):
+        return sorted((_kind(e), e[_kind(e)], tuple(sorted(e.get("permissions") or []))) for e in entries if _kind(e))
+
+    inherit = bool(current.get("inherit", True)) if isinstance(current, dict) else True
+    return inherit == body.get("inherit", True) and norm(_entries(current)) == norm(body.get("permissions", []))
