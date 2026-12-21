@@ -13,8 +13,9 @@ All notable changes to this project are documented here. The format follows
   folder keeps its effective permissions. `ContentService.set_permissions`.
   Existing assets keep their permissions unless `permission_mode="merge"` (add, never
   remove) or `"replace"`; `users=False` keeps group rights only; changes to existing
-  assets are backed up and undone with `restore_permissions`. Inheritance is never cut
-  when users or groups are missing on the target.
+  assets are backed up and undone with `restore_permissions`. Users and groups missing on
+  the target are skipped and the rest applied as in the source (least privilege);
+  inheritance is only kept when none of them exists, so nothing ends up admin-only.
 - `examples/package_export.py --permissions`, `examples/package_import.py --permissions`,
   `examples/show_permissions.py`, `examples/list_databases.py`.
 

@@ -200,7 +200,7 @@ def test_permissions_travel_by_name(tmp_path):
     perms = [a for a in actions if a.kind == "permissions"]
     assert [a.path for a in perms] == ["shared/Sales DEV", "shared/Sales DEV/Plan"]
     assert perms[0].missing == ["group:Finance"] and perms[0].permissions == {"permissions": [], "inherit": True}
-    assert "inheritance kept" in perms[0].note
+    assert "inheritance kept" in perms[0].note  # nobody found: not cut, or only admins would see it
     assert apply_import(target, tmp_path, actions) == []
     sent = [c for c in target.content.calls if c[0] == "permissions"]
     assert sent[1] == (
@@ -283,3 +283,25 @@ def test_replace_copies_exactly(tmp_path):
         {"group": "T-1", "permissions": ["list", "open", "write"]},
         {"user": "T-U1", "permissions": ["list", "open"]},
     ]
+
+
+def test_partly_missing_principals_keep_the_source_inheritance_cut(tmp_path):
+    items = {
+        **SOURCE,
+        "shared/Sales": {
+            "type": "folder",
+            "effective": {
+                "permissions": [
+                    {"group": "g1", "permissions": ["list", "open"]},
+                    {"group": "g2", "permissions": ["list"]},
+                ]
+            },
+        },
+    }
+    source = FakePAW(items, groups=[("g1", "Finance"), ("g2", "Audit")])
+    export_package(source, "shared/Sales", tmp_path, permissions=True)
+    target = FakePAW({"shared": {"type": "folder"}}, groups=[("T-1", "Finance")])
+    actions = plan_import(target, tmp_path, "shared/Sales DEV", principals=Principals.load(target))
+    root = next(a for a in actions if a.kind == "permissions" and a.path == "shared/Sales DEV")
+    assert root.permissions == {"permissions": [{"group": "T-1", "permissions": ["list", "open"]}], "inherit": False}
+    assert root.missing == ["group:Audit"] and "1 missing" in root.note

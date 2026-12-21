@@ -380,8 +380,9 @@ def plan_import(
             if not users:
                 named = groups_only(named)
             body, missing = to_ids(named, principals)
-            if missing and not body["inherit"]:
-                # cutting inheritance with people missing could lock everyone out: keep it
+            locked_out = not body["inherit"] and not body["permissions"]
+            if missing and locked_out:
+                # nobody found and inheritance cut: only admins would see it, keep inheritance
                 body["inherit"] = True
             existing = None if path.lower() in created else locate.find(path)
             if existing is not None and permission_mode == "new":
@@ -398,8 +399,10 @@ def plan_import(
             note = f"{len(body['permissions'])} entries, inherit {'on' if body['inherit'] else 'off'}"
             if existing is not None:
                 note += f" ({permission_mode} on an existing asset)"
-            if missing and not named.get("inherit", True):
-                note += " (inheritance kept: some users or groups are missing on the target)"
+            if missing and locked_out:
+                note += " (inheritance kept: none of its users or groups exist on the target)"
+            elif missing:
+                note += f" ({len(missing)} missing on the target, skipped)"
             actions.append(
                 Action("permissions", path, "permissions", "", target_id, note=note, permissions=body, missing=missing)
             )

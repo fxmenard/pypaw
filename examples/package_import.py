@@ -14,7 +14,8 @@ before being replaced. Cubes, titles and folder names are never rewritten.
 
 With --permissions, the permissions saved by package_export.py --permissions are
 applied by user login and group name; users and groups missing on the target are
-reported and skipped (create them with the user sync, not here). For assets that
+reported and skipped, the rest applied as in the source (create the missing ones
+later, then import again with --permissions-mode merge to add their rights). For assets that
 already exist on the target, --permissions-mode decides: new (default) keeps their
 permissions, merge adds the package's without removing any, replace copies them
 exactly. --groups-only skips rights given to individual users. Permissions changed on
