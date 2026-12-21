@@ -123,6 +123,7 @@ class ExportResult:
     folders: List[str] = field(default_factory=list)
     assets: List[Dict[str, Any]] = field(default_factory=list)
     errors: List[Dict[str, Any]] = field(default_factory=list)
+    unknown_principals: List[str] = field(default_factory=list)  # permission ids with no name
 
 
 def export_package(
@@ -153,6 +154,7 @@ def export_package(
             result.errors.append({"path": rel, "type": "permissions", "http_status": e.status_code})
             return
         named = to_names(document, principals, inherit=False if effective else None)
+        result.unknown_principals.extend(u for u in named["unknown"] if u not in result.unknown_principals)
         if is_worth_keeping(named):
             saved_permissions[rel] = named
 

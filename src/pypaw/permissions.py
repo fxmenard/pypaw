@@ -7,10 +7,28 @@ from one PAW to the next. To carry permissions over, they are translated to name
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 KINDS = ("user", "group")
+#: ids PAW generates (24 hex digits, or a UUID): meaningless on another PAW
+GENERATED_ID = re.compile(r"^(?:[0-9a-f]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$", re.I)
+
+
+def _candidate_ids(item: Any) -> List[str]:
+    """Every id under which PAW may refer to a user or group.
+
+    The user admin API and the content permissions do not always use the same key, so
+    every string field whose name ends in "id" is taken (the login excepted).
+    """
+    ids = [item.id] if getattr(item, "id", None) else []
+    for key, value in (getattr(item, "raw", None) or {}).items():
+        low = key.lower()
+        if isinstance(value, str) and value and low.endswith("id") and low not in ("loginid", "login_id"):
+            if value not in ids:
+                ids.append(value)
+    return ids
 
 
 @dataclass
@@ -19,6 +37,7 @@ class Principals:
 
     names: Dict[Tuple[str, str], str] = field(default_factory=dict)  # (kind, id) -> name
     ids: Dict[Tuple[str, str], str] = field(default_factory=dict)  # (kind, name.lower()) -> id
+    all_ids: set = field(default_factory=set)  # (kind, id), every id form seen
 
     @classmethod
     def build(cls, users: Iterable[Any], groups: Iterable[Any]) -> "Principals":
@@ -26,9 +45,13 @@ class Principals:
         for kind, items in (("user", users), ("group", groups)):
             for item in items:
                 name = (getattr(item, "login_id", None) if kind == "user" else None) or item.name
-                if item.id and name:
-                    principals.names[(kind, item.id)] = name
-                    principals.ids[(kind, name.lower())] = item.id
+                ids = _candidate_ids(item)
+                if not ids or not name:
+                    continue
+                for principal_id in ids:
+                    principals.names.setdefault((kind, principal_id), name)
+                principals.ids[(kind, name.lower())] = ids[0]
+                principals.all_ids.update((kind, i) for i in ids)
         return principals
 
     @classmethod
@@ -79,7 +102,12 @@ def to_ids(named: Dict[str, Any], principals: Principals) -> Tuple[Dict[str, Any
         if kind is None:
             continue
         value = entry[kind]
-        target = principals.id(kind, value) if entry.get("by", "name") == "name" else value
+        if entry.get("by", "name") == "name":
+            target = principals.id(kind, value)
+        elif GENERATED_ID.match(value) and (kind, value) not in principals.all_ids:
+            target = None  # an id from the source PAW, which this PAW does not know
+        else:
+            target = value  # a built-in principal such as EVERYONE
         if target is None:
             missing.append(f"{kind}:{value}")
             continue

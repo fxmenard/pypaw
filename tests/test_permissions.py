@@ -16,3 +16,14 @@ def test_unknown_ids_such_as_everyone_are_kept_as_ids():
         "inherit": True,
     }
     assert missing == []
+
+
+def test_ids_under_other_keys_are_found_and_foreign_ids_are_missing():
+    user = User.from_dict({"id": "admin-1", "userId": "5d9f2595b91bfd9f1b9f608c", "loginId": "jdoe"})
+    source = Principals.build([user], [])
+    named = to_names({"permissions": [{"user": "5d9f2595b91bfd9f1b9f608c", "permissions": ["open"]}]}, source)
+    assert named["entries"][0]["user"] == "jdoe" and named["unknown"] == []
+
+    foreign = {"entries": [{"group": "671759617738b8f8547ef7e8", "by": "id", "permissions": ["open"]}]}
+    body, missing = to_ids(foreign, Principals())
+    assert body["permissions"] == [] and missing == ["group:671759617738b8f8547ef7e8"]

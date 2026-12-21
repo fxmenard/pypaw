@@ -44,6 +44,13 @@ def main():
     result = export_package(paw, args.folder, out, progress, permissions=args.permissions)
     paw.logout()
     print(f"\nExported {len(result.assets)} assets and {len(result.folders)} folders to {out}")
+    if result.unknown_principals:
+        print(
+            f"\nWARNING: {len(result.unknown_principals)} users/groups in the permissions have no known name; "
+            "their rights cannot be carried to another PAW (check with show_principals.py --find <id>):"
+        )
+        for who in result.unknown_principals[:10]:
+            print(f"    {who}")
     if result.errors:
         print(f"{len(result.errors)} assets could not be read (listed in manifest.json 'errors'):")
         for e in result.errors[:20]:
