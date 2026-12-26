@@ -152,15 +152,10 @@ def groups_only(named: Dict[str, Any]) -> Dict[str, Any]:
     return {**named, "entries": [e for e in named.get("entries", []) if "user" not in e]}
 
 
-def merge(current: Any, wanted: Dict[str, Any]) -> Dict[str, Any]:
-    """``wanted`` added to the ``current`` explicit permissions; nothing is removed.
-
-    A principal in both keeps the union of its rights; inheritance stays as it is on
-    the target.
-    """
+def _union(entries: Iterable[dict]) -> List[dict]:
     merged: List[dict] = []
     index: Dict[Tuple[str, str], dict] = {}
-    for entry in _entries(current) + list(wanted.get("permissions", [])):
+    for entry in entries:
         kind = _kind(entry)
         if kind is None:
             continue
@@ -171,8 +166,23 @@ def merge(current: Any, wanted: Dict[str, Any]) -> Dict[str, Any]:
         else:
             index[key] = {kind: entry[kind], "permissions": list(entry.get("permissions") or [])}
             merged.append(index[key])
+    return merged
+
+
+def merge(current: Any, wanted: Dict[str, Any], inherited: Any = None) -> Dict[str, Any]:
+    """``wanted`` added to the ``current`` explicit permissions; nothing is removed.
+
+    A principal in both keeps the union of its rights. Inheritance stays as it is on the
+    target, unless the target inherits, ``wanted`` adds rights and ``inherited`` (the
+    target's effective permissions) is given: then the inherited rights are copied as
+    explicit entries and inheritance is cut, so nobody loses access and the asset does
+    not mix inherited and explicit rights.
+    """
     inherit = bool(current.get("inherit", True)) if isinstance(current, dict) else True
-    return {"permissions": merged, "inherit": inherit}
+    merged = {"permissions": _union(_entries(current) + list(wanted.get("permissions", []))), "inherit": inherit}
+    if inherit and inherited is not None and not same(current, merged):
+        merged = {"permissions": _union(_entries(inherited) + merged["permissions"]), "inherit": False}
+    return merged
 
 
 def same(current: Any, body: Dict[str, Any]) -> bool:

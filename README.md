@@ -101,7 +101,7 @@ elsewhere can be served without waiting for a release.
 
 PAW only lets users with Full control change permissions, and an administrator only
 has it on the root of `/shared`. pypaw reads permissions everywhere and carries them in
-packages by name. Writing them is not reliable yet on PAW 2.1.25. See
+packages by name. Writing them needs a session login (PAW refuses OAuth tokens there). See
 [docs/permissions.md](https://github.com/fxmenard/pypaw/blob/main/docs/permissions.md)
 for the rules, the workarounds and `examples/audit_permissions.py`.
 

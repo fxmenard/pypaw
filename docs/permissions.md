@@ -1,8 +1,8 @@
 # Permissions in Planning Analytics Workspace
 
-pypaw can read asset permissions on any PAW, carry them in a package by name, and plan
-how they would apply on another PAW. Writing them is not reliable yet (see
-[Known issue](#known-issue-writes-drop-their-entries)). This page explains PAW's rules
+pypaw can read asset permissions on any PAW, carry them in a package by name, and
+apply them on another PAW with a session login (see
+[how pypaw writes permissions](#how-pypaw-writes-permissions)). This page explains PAW's rules
 and how to work with them, whatever the installation.
 
 Each statement is labelled:
@@ -69,23 +69,30 @@ what is missing.
     so that no folder ends up visible to administrators only.
 - `examples/audit_permissions.py` reports where you lack Full control before you try.
 
-## Known issue: writes drop their entries
+## How pypaw writes permissions
 
-- **[Observed]** PAW's web UI does not use that endpoint. It sends
+- **[Observed]** PAW's web UI sends
   `PATCH /neo/idvisualizations/c/v2/bulkpermissions?recursive=true` with
   `{"inherit": false, "permissions": [{"teams": [<group ids>], "users": [<user ids>],
-  "permissions": [...]}, ...], "assets": [<asset ids>]}`, lists every user and group,
-  gives an empty list to those without rights, and sends the CSRF token as the
-  `ba-sso-authenticity` header. This endpoint is internal and undocumented.
-- **[Observed]** The web UI lets you add a group only after unticking "inherit
-  permissions from parent folder".
-- pypaw's `set_permissions` now sends that request for one asset (`recursive=false`),
-  with an empty list for each current entry it should remove, then reads back.
-  **[Untested]** whether PAW keeps the entries, and whether it accepts OAuth tokens
-  there: `examples/test_permission_write.py` checks both on a folder it creates and
-  deletes. Until it passes, `package_import.py --permissions` stays plan-only.
+  "permissions": [...]}, ...], "assets": [<asset ids>]}`. It lists every user and
+  group, gives an empty list to those without rights, and sends the CSRF token as the
+  `ba-sso-authenticity` header. This endpoint is internal and undocumented by IBM.
+- pypaw's `set_permissions` sends that request for one asset (`recursive=false`, so
+  children are never touched), with an empty list for each current entry to remove,
+  then reads the permissions back and fails if PAW did not keep them.
+- **[Observed]** On PAW Local 2.1.25 this works with a session login: entries are
+  added, removed and inheritance cut or restored (`examples/test_permission_write.py`
+  checks it on a folder it creates and deletes).
+- **[Observed]** It refuses OAuth tokens (401 `{"authenticate": {"location": "/login"}}`),
+  like `/pacontent`. `package_import.py --permissions --apply` therefore stops before
+  writing anything unless you log in with a session (`PAW_USER`).
+- **[Observed]** The API accepts explicit entries on an asset that still inherits,
+  although the UI asks to untick "inherit permissions from parent folder" first.
+  pypaw copies such assets as they are. When `--permissions-mode merge` adds rights to
+  an asset that inherits, it copies the inherited rights as explicit entries and then
+  cuts inheritance, so nobody loses access.
 
-### Before: `PUT .../permissions`
+## Before: `PUT .../permissions` drops the entries
 
 - **[Observed]** On PAW Local 2.1.25, `PUT /api/v1/content/assets('<id>')/permissions`
   answers 200 for these bodies:
@@ -95,12 +102,5 @@ what is missing.
 - **[Observed]** PAW then applies `inherit` but keeps no entry. This also happened
   where the caller held Full control. A bare list answers 500, and `PATCH` and `POST`
   answer 405.
-- Writing permissions can therefore cut inheritance and grant nothing, which closes a
-  folder.
-  - `ContentService.set_permissions` now reads the permissions back and raises when
-    entries were dropped.
-  - `package_import.py --permissions` only plans.
-  - Do not test permission writes on real assets.
-- To solve it, capture the request the PAW web UI sends when you share an asset
-  (browser developer tools, Network tab). Contributions are welcome, see
-  [CONTRIBUTING.md](../CONTRIBUTING.md).
+- Writing permissions this way can cut inheritance and grant nothing, which closes a
+  folder. pypaw no longer uses this endpoint for writes.

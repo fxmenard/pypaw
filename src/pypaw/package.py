@@ -392,7 +392,10 @@ def plan_import(
             if existing is not None:
                 current = paw.content.get_permissions(existing.id)
                 if permission_mode == "merge":
-                    body = merge(current, body)
+                    inherited = None
+                    if not isinstance(current, dict) or current.get("inherit", True):
+                        inherited = paw.content.get_permissions(existing.id, effective=True)
+                    body = merge(current, body, inherited)
                 if same(current, body):
                     actions.append(Action("skip", path, "permissions", target_id, note="permissions already match"))
                     continue

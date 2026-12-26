@@ -20,6 +20,7 @@ already exist on the target, --permissions-mode decides: new (default) keeps the
 permissions, merge adds the package's without removing any, replace copies them
 exactly. --groups-only skips rights given to individual users. Permissions changed on
 existing assets are backed up first; put them back with --restore-permissions DIR.
+Applying permissions needs a session login (PAW_USER): PAW refuses OAuth tokens there.
 """
 
 import argparse
@@ -148,12 +149,11 @@ def main():
         print(f"  error  {a.path}: {a.note}")
     print(f"Details: {plan_file}")
 
-    if args.apply and args.permissions:
-        # PAW 2.1.25 accepts permission writes but drops their entries (only "inherit" is
-        # applied), which can leave a folder visible to admins only: blocked until solved.
+    if args.apply and args.permissions and type(paw.rest.auth).__name__ != "SessionLogin":
+        # PAW writes permissions only through its web UI's endpoint, which refuses OAuth tokens
         raise SystemExit(
-            "--permissions is plan-only for now: PAW drops the entries pypaw writes. "
-            "Run without --apply to see the plan, or import without --permissions."
+            "--permissions --apply needs a session login (set PAW_USER): PAW refuses OAuth "
+            "tokens where permissions are written. Nothing was written."
         )
     if not args.apply:
         print("\nDry run: nothing was written. Add --apply to import.")

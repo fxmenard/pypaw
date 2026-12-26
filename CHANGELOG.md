@@ -6,15 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Known issue
-- Writing permissions does not work yet on PAW 2.1.25: `PUT .../permissions` answers
-  200 but keeps only `inherit` and drops every entry. `set_permissions` now checks what
-  PAW kept and fails, and `package_import.py --permissions` is plan-only.
-- `set_permissions` now sends the request PAW's web UI sends (undocumented
-  `bulkpermissions` endpoint, one asset, not recursive); not yet validated live.
-  `examples/test_permission_write.py` checks it on a throwaway folder.
+### Changed
+- Permissions are written through the request PAW's web UI sends (undocumented
+  `bulkpermissions` endpoint, one asset, not recursive) instead of
+  `PUT .../permissions`, which PAW 2.1.25 accepts but empties. Validated with a session
+  login; PAW refuses OAuth tokens there, so `package_import.py --permissions --apply`
+  stops before writing under OAuth.
+- `--permissions-mode merge` on an asset that inherits copies the inherited rights as
+  explicit entries, then cuts inheritance.
 
 ### Added
+- `examples/test_permission_write.py` checks permission writes on a throwaway folder.
 - Packages can carry permissions (`export_package(..., permissions=True)`, then
   `plan_import(..., principals=Principals.load(target))`): saved by user login and group
   name, applied by id on the target, unknown users/groups reported and skipped; the start

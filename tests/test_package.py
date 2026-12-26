@@ -236,6 +236,7 @@ def _target():
             "type": "dashboard",
             "content": {},
             "permissions": {"permissions": [{"group": "T-2", "permissions": ["list"]}], "inherit": True},
+            "effective": {"permissions": [{"group": "EVERYONE", "permissions": ["list", "open"]}], "inherit": True},
         },
     }
     return FakePAW(items, users=[("T-U1", "jdoe")], groups=[("T-1", "Finance"), ("T-2", "Audit")])
@@ -259,12 +260,14 @@ def test_merge_adds_without_removing_and_backs_up_then_restores(tmp_path):
     target = _target()
     [action] = _plan_rights(target, tmp_path, permission_mode="merge", users=False)
     assert action.kind == "permissions"
+    # the target inherits: inherited rights are copied, then inheritance is cut
     assert action.permissions == {
         "permissions": [
+            {"group": "EVERYONE", "permissions": ["list", "open"]},
             {"group": "T-2", "permissions": ["list"]},
             {"group": "T-1", "permissions": ["list", "open", "write"]},
         ],
-        "inherit": True,
+        "inherit": False,
     }
     assert apply_import(target, tmp_path, [action], backup_dir=tmp_path / "bk") == []
     assert restore_permissions(target, tmp_path / "bk") == []
