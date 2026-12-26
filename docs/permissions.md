@@ -86,6 +86,12 @@ what is missing.
 - **[Observed]** It refuses OAuth tokens (401 `{"authenticate": {"location": "/login"}}`),
   like `/pacontent`. `package_import.py --permissions --apply` therefore stops before
   writing anything unless you log in with a session (`PAW_USER`).
+- **[Observed]** With OAuth, no other route keeps the entries either. The documented
+  `PUT assets('<id>')/permissions` and `POST /api/v1/content/bulkpermissions` both
+  answer 200, apply `inherit` and drop every entry, whatever the body: the UI's
+  `teams`/`users` shape, the API's `group`/`user` shape, or plural lists. A
+  `bulkpermissions` body with no entries at all still cuts inheritance, so pypaw never
+  sends it. Writing permissions needs a session login.
 - **[Observed]** The API accepts explicit entries on an asset that still inherits,
   although the UI asks to untick "inherit permissions from parent folder" first.
   pypaw copies such assets as they are. When `--permissions-mode merge` adds rights to
