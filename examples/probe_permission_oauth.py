@@ -26,12 +26,33 @@ from pypaw.permissions import Principals
 RIGHTS = ["list", "open"]
 
 
-def attempts(paw, asset_id, group_id):
+def attempts(paw, asset_id, group_id, only_post=False):
     asset = f"content/assets('{asset_id}')/permissions"
     ui_entries = [{"teams": [group_id], "users": [], "permissions": RIGHTS}]
     ui_body = {"inherit": True, "permissions": ui_entries, "assets": [asset_id]}
     plural = [{"groups": [group_id], "users": [], "permissions": RIGHTS}]
     params = {"recursive": "false"}
+    api_entries = [{"group": group_id, "permissions": RIGHTS}]
+    if only_post:
+        return [
+            ("POST bulk, UI body", "POST", "content/bulkpermissions", ui_body, params),
+            ("POST bulk, UI body, inherit off", "POST", "content/bulkpermissions", {**ui_body, "inherit": False}, None),
+            (
+                "POST bulk, API entries",
+                "POST",
+                "content/bulkpermissions",
+                {"inherit": False, "permissions": api_entries, "assets": [asset_id]},
+                None,
+            ),
+            (
+                "POST bulk, assets as objects",
+                "POST",
+                "content/bulkpermissions",
+                {"inherit": False, "permissions": ui_entries, "assets": [{"id": asset_id}]},
+                None,
+            ),
+            ("POST bulk, ids only", "POST", "content/bulkpermissions", {"assets": [asset_id]}, None),
+        ]
     return [
         ("PUT asset permissions, UI entries", "PUT", asset, {"inherit": True, "permissions": ui_entries}, None),
         ("PUT asset permissions, UI body", "PUT", asset, ui_body, None),
@@ -53,6 +74,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("parent", help="folder to create the throwaway folders in")
     parser.add_argument("--group", required=True, help="a group to grant list/open (by name)")
+    parser.add_argument("--post", action="store_true", help="only POST content/bulkpermissions, showing its answers")
     parser.add_argument("--env", help="environment named in environments.json (sets PAW_HOST)")
     parser.add_argument("--config", type=Path, default=Path("environments.json"))
     args = parser.parse_args()
@@ -68,7 +90,7 @@ def main():
     parent = args.parent.strip("/")
     parent_id = resolve_folder_id(paw, parent)
 
-    for label, method, path, body, params in attempts(paw, "{id}", group_id):
+    for label, method, path, body, params in attempts(paw, "{id}", group_id, args.post):
         name = f"pypaw oauth test {time.strftime('%Y%m%d-%H%M%S')}"
         folder = paw.content.create_folder(name, parent, parent_id=parent_id)
         try:
@@ -78,6 +100,8 @@ def main():
             try:
                 response = paw.rest.request(method, url, json=body, params=params)
                 status = str(response.status_code)
+                if args.post:
+                    print(f"  answer: {response.text[:400]}")
             except PAWRestException as e:
                 status = f"{e.status_code} {e.message[:80]}"
             result = "KEPT" if kept(paw, folder.id, group_id) else "not kept"
