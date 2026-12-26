@@ -64,6 +64,7 @@ def main():
         envconfig.use(envconfig.load(args.config), args.env)
 
     paw = connect()
+    print(f"Login mode: {type(paw.rest.auth).__name__}")
     principals = Principals.load(paw)
     me = paw.users.get_current()
     my_id = principals.user_id_for(me.id)
@@ -89,7 +90,7 @@ def main():
             "1. keep inheritance, add group",
             {"inherit": True, "permissions": [group_read]},
         )
-        step(
+        added = step(
             paw,
             principals,
             folder.id,
@@ -97,8 +98,16 @@ def main():
             {"inherit": False, "permissions": [me_full, group_read]},
         )
         after = step(paw, principals, folder.id, "3. you only", {"inherit": False, "permissions": [me_full]})
-        kept = any(e.get("group") == group_id for e in after.get("permissions", []))
-        print(f"  the group's entry was {'KEPT (omitted entries are not removed)' if kept else 'removed'}")
+
+        def has_group(document):
+            return any(e.get("group") == group_id for e in document.get("permissions", []))
+
+        if not has_group(added):
+            print("  (the group was never added, so removal cannot be judged)")
+        elif has_group(after):
+            print("  the group's entry was KEPT: omitted entries are not removed")
+        else:
+            print("  the group's entry was removed")
         step(paw, principals, folder.id, "4. inheritance back, no entries", {"inherit": True, "permissions": []})
     finally:
         if args.keep:

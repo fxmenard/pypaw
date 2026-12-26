@@ -146,13 +146,24 @@ class ContentService(ObjectService):
         body = {"inherit": bool(permissions.get("inherit", True)), "permissions": entries, "assets": [asset_id]}
         params = {"recursive": "false"}
         try:
-            self._rest.PATCH(
-                f"{self._rest.root_url}/neo/idvisualizations/c/v2/bulkpermissions", json=body, params=params
-            )
+            try:
+                self._rest.PATCH(
+                    f"{self._rest.root_url}/neo/idvisualizations/c/v2/bulkpermissions", json=body, params=params
+                )
+            except PAWRestException as e:
+                if e.status_code not in (404, 405):
+                    raise
+                self._rest.PATCH(
+                    f"{self._rest.root_url}/idvisualizations/c/v2/bulkpermissions", json=body, params=params
+                )
         except PAWRestException as e:
-            if e.status_code not in (404, 405):
-                raise
-            self._rest.PATCH(f"{self._rest.root_url}/idvisualizations/c/v2/bulkpermissions", json=body, params=params)
+            if e.status_code == 401 and type(self._rest.auth).__name__ != "SessionLogin":
+                raise PAWRestException(
+                    "PAW refused this login for writing permissions (the endpoint its web UI uses); "
+                    "log in with a session (user and password) instead",
+                    401,
+                ) from e
+            raise
         kept = self.get_permissions(asset_id)
         stored = {(k, e[k]) for e in (kept or {}).get("permissions", []) for k in ("user", "group") if k in e}
         if wanted - stored:
