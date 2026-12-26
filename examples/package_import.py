@@ -47,10 +47,12 @@ def warn_without_full_control(paw, principals, target):
         print("\nNote: could not tell whether you hold Full control on the target.")
         return
     folder = target.strip("/")
-    while "/" in folder:
+    while folder:
         try:
             folder_id = resolve_folder_id(paw, folder)
         except PAWRestException:
+            folder_id = None
+        if not folder_id:
             folder = folder.rpartition("/")[0]  # not created yet: its parent decides
             continue
         if SECURE not in rights_of(paw.content.get_permissions(folder_id, effective=True), mine):
@@ -59,6 +61,7 @@ def warn_without_full_control(paw, principals, target):
                 "See docs/permissions.md (or run audit_permissions.py)."
             )
         return
+    print("\nNote: could not read the target folder's permissions to check your Full control.")
 
 
 def main():
