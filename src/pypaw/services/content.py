@@ -117,15 +117,43 @@ class ContentService(ObjectService):
 
     # write ----------------------------------------------------------------------------
     def set_permissions(self, asset_id: str, permissions: Dict[str, Any]) -> None:
-        """Replace an asset's explicit permissions.
+        """Replace an asset's explicit permissions, and check that PAW kept them.
 
-        ``permissions`` has the shape PAW returns: ``{"permissions": [{"group": "<id>",
-        "permissions": ["list", "open"]}, ...], "inherit": true}``.
+        ``permissions`` has the shape PAW returns when read: ``{"permissions": [{"group":
+        "<id>", "permissions": ["list", "open"]}, ...], "inherit": true}``.
+
+        ``PUT assets('<id>')/permissions`` answers 200 on PAW 2.1.25 but keeps only
+        ``inherit``. The web UI instead sends ``PATCH /idvisualizations/c/v2/bulkpermissions``
+        (groups as "teams"), an undocumented internal endpoint; pypaw sends the same, for
+        this asset only (``recursive=false``), then reads the permissions back.
+
+        The UI lists every principal and gives an empty list to those without rights. pypaw
+        sends the wanted entries, plus an empty list for each principal that holds explicit
+        rights now and is not wanted, so the result is a replacement either way.
         """
-        self._rest.PUT(self._path(f"assets('{odata_quote(asset_id)}')/permissions"), json=permissions)
-        # PAW 2.1.25 answers 200 yet may drop every entry: check what it kept
-        kept = self.get_permissions(asset_id)
+        entries = []
+        for entry in permissions.get("permissions", []):
+            if "group" in entry:
+                entries.append({"teams": [entry["group"]], "users": [], "permissions": list(entry["permissions"])})
+            elif "user" in entry:
+                entries.append({"teams": [], "users": [entry["user"]], "permissions": list(entry["permissions"])})
         wanted = {(k, e[k]) for e in permissions.get("permissions", []) for k in ("user", "group") if k in e}
+        current = self.get_permissions(asset_id) or {}
+        for entry in current.get("permissions", []):
+            for kind, field in (("group", "teams"), ("user", "users")):
+                if kind in entry and (kind, entry[kind]) not in wanted:
+                    entries.append({"teams": [], "users": [], field: [entry[kind]], "permissions": []})
+        body = {"inherit": bool(permissions.get("inherit", True)), "permissions": entries, "assets": [asset_id]}
+        params = {"recursive": "false"}
+        try:
+            self._rest.PATCH(
+                f"{self._rest.root_url}/neo/idvisualizations/c/v2/bulkpermissions", json=body, params=params
+            )
+        except PAWRestException as e:
+            if e.status_code not in (404, 405):
+                raise
+            self._rest.PATCH(f"{self._rest.root_url}/idvisualizations/c/v2/bulkpermissions", json=body, params=params)
+        kept = self.get_permissions(asset_id)
         stored = {(k, e[k]) for e in (kept or {}).get("permissions", []) for k in ("user", "group") if k in e}
         if wanted - stored:
             raise PAWRestException(

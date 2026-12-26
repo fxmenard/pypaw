@@ -116,6 +116,8 @@ class SessionLogin(AuthProvider):
         token = self.csrf_token or (self._session.cookies.get(self.CSRF_COOKIE) if self._session else None)
         if token:
             request.headers["x-csrf-token"] = token
+            # the web UI sends the same value as ba-sso-authenticity (IBM content services docs)
+            request.headers["ba-sso-authenticity"] = token
         return request
 
 

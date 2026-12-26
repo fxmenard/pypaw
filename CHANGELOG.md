@@ -10,6 +10,9 @@ All notable changes to this project are documented here. The format follows
 - Writing permissions does not work yet on PAW 2.1.25: `PUT .../permissions` answers
   200 but keeps only `inherit` and drops every entry. `set_permissions` now checks what
   PAW kept and fails, and `package_import.py --permissions` is plan-only.
+- `set_permissions` now sends the request PAW's web UI sends (undocumented
+  `bulkpermissions` endpoint, one asset, not recursive); not yet validated live.
+  `examples/test_permission_write.py` checks it on a throwaway folder.
 
 ### Added
 - Packages can carry permissions (`export_package(..., permissions=True)`, then

@@ -1,7 +1,9 @@
 import json
 
 import responses
-from conftest import API
+from conftest import API, HOST
+
+ROOT = f"https://{HOST}"
 
 
 @responses.activate
@@ -199,10 +201,32 @@ def test_principals_come_from_the_content_api(paw):
 
 
 @responses.activate
+def test_set_permissions_sends_the_ui_bulk_request(paw):
+    url = f"{API}/content/assets('7')/permissions"
+    before = {"permissions": [{"user": "u1", "permissions": ["list", "open"]}], "inherit": True}
+    after = {"permissions": [{"group": "g", "permissions": ["open"]}], "inherit": False}
+    responses.get(url, json=before)
+    responses.get(url, json=after)
+    bulk = responses.patch(f"{ROOT}/neo/idvisualizations/c/v2/bulkpermissions", json={})
+    paw.content.set_permissions("7", after)
+    body = json.loads(bulk.calls[0].request.body)
+    assert bulk.calls[0].request.url.endswith("recursive=false")
+    assert body == {
+        "inherit": False,
+        "permissions": [
+            {"teams": ["g"], "users": [], "permissions": ["open"]},
+            {"teams": [], "users": ["u1"], "permissions": []},
+        ],
+        "assets": ["7"],
+    }
+
+
+@responses.activate
 def test_set_permissions_fails_when_paw_drops_the_entries(paw):
     url = f"{API}/content/assets('7')/permissions"
-    responses.put(url, json={"kind": "c#list"})
-    responses.get(url, json={"permissions": [], "inherit": False})
+    responses.get(url, json={"permissions": [], "inherit": True})
+    responses.patch(f"{ROOT}/neo/idvisualizations/c/v2/bulkpermissions", status=404)
+    responses.patch(f"{ROOT}/idvisualizations/c/v2/bulkpermissions", json={})
     try:
         paw.content.set_permissions("7", {"permissions": [{"group": "g", "permissions": ["open"]}], "inherit": False})
     except Exception as e:  # noqa: BLE001

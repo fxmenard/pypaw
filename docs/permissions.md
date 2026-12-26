@@ -71,6 +71,22 @@ what is missing.
 
 ## Known issue: writes drop their entries
 
+- **[Observed]** PAW's web UI does not use that endpoint. It sends
+  `PATCH /neo/idvisualizations/c/v2/bulkpermissions?recursive=true` with
+  `{"inherit": false, "permissions": [{"teams": [<group ids>], "users": [<user ids>],
+  "permissions": [...]}, ...], "assets": [<asset ids>]}`, lists every user and group,
+  gives an empty list to those without rights, and sends the CSRF token as the
+  `ba-sso-authenticity` header. This endpoint is internal and undocumented.
+- **[Observed]** The web UI lets you add a group only after unticking "inherit
+  permissions from parent folder".
+- pypaw's `set_permissions` now sends that request for one asset (`recursive=false`),
+  with an empty list for each current entry it should remove, then reads back.
+  **[Untested]** whether PAW keeps the entries, and whether it accepts OAuth tokens
+  there: `examples/test_permission_write.py` checks both on a folder it creates and
+  deletes. Until it passes, `package_import.py --permissions` stays plan-only.
+
+### Before: `PUT .../permissions`
+
 - **[Observed]** On PAW Local 2.1.25, `PUT /api/v1/content/assets('<id>')/permissions`
   answers 200 for these bodies:
   - `{"permissions": [...], "inherit": ...}`;
