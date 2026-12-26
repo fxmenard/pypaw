@@ -21,6 +21,10 @@ All notable changes to this project are documented here. The format follows
   assets are backed up and undone with `restore_permissions`. Users and groups missing on
   the target are skipped and the rest applied as in the source (least privilege);
   inheritance is only kept when none of them exists, so nothing ends up admin-only.
+- `docs/permissions.md`: PAW's permission rules, how to get Full control, what is
+  documented, observed or untested. `examples/audit_permissions.py` (read only): who
+  holds Full control under a folder and where you do not.
+- `permissions.principals_of_current_user` and `rights_of`: the caller's own rights.
 - `examples/package_export.py --permissions`, `examples/package_import.py --permissions`,
   `examples/show_permissions.py`, `examples/list_databases.py`.
 

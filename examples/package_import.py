@@ -32,10 +32,32 @@ from pathlib import Path
 import envconfig
 from connect import connect
 
-from pypaw.package import apply_import, load_manifest, plan_import, restore_permissions
-from pypaw.permissions import Principals
+from pypaw import PAWRestException
+from pypaw.package import apply_import, load_manifest, plan_import, resolve_folder_id, restore_permissions
+from pypaw.permissions import SECURE, Principals, principals_of_current_user, rights_of
 
 DUMPS = Path("dumps")
+
+
+def warn_without_full_control(paw, principals, target):
+    """Say so when the logged-in user lacks Full control where the permissions would go."""
+    mine = principals_of_current_user(paw, principals)
+    if mine is None:
+        print("\nNote: could not tell whether you hold Full control on the target.")
+        return
+    folder = target.strip("/")
+    while "/" in folder:
+        try:
+            folder_id = resolve_folder_id(paw, folder)
+        except PAWRestException:
+            folder = folder.rpartition("/")[0]  # not created yet: its parent decides
+            continue
+        if SECURE not in rights_of(paw.content.get_permissions(folder_id, effective=True), mine):
+            print(
+                f"\nWARNING: you lack Full control on {folder!r}: PAW will not let you set permissions there. "
+                "See docs/permissions.md (or run audit_permissions.py)."
+            )
+        return
 
 
 def main():
@@ -115,6 +137,8 @@ def main():
         print(f"  {n:>5}  {old} -> {new}")
     if missing:
         print(f"\nWARNING: these target instances do not exist on this PAW: {', '.join(missing)}")
+    if principals is not None and any(a.kind == "permissions" for a in actions):
+        warn_without_full_control(paw, principals, target)
     absent = Counter(m for a in actions for m in a.missing)
     if absent:
         print(f"\nWARNING: {len(absent)} users/groups of the source are unknown on this PAW; their rights are skipped:")

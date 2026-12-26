@@ -38,6 +38,7 @@ class Principals:
     names: Dict[Tuple[str, str], str] = field(default_factory=dict)  # (kind, id) -> name
     ids: Dict[Tuple[str, str], str] = field(default_factory=dict)  # (kind, name.lower()) -> id
     all_ids: set = field(default_factory=set)  # (kind, id), every id form seen
+    wa_users: Dict[str, str] = field(default_factory=dict)  # user admin id -> permissions id
 
     @classmethod
     def build(cls, users: Iterable[Any], groups: Iterable[Any]) -> "Principals":
@@ -76,7 +77,13 @@ class Principals:
                 principals.names[(kind, principal_id)] = name
                 principals.ids.setdefault((kind, name.lower()), principal_id)
                 principals.all_ids.add((kind, principal_id))
+                if kind == "user" and item.get("wa-user-id"):
+                    principals.wa_users[item["wa-user-id"]] = principal_id
         return principals
+
+    def user_id_for(self, admin_id: str) -> Optional[str]:
+        """The permissions id of a user, from their user admin id (``wa-user-id``)."""
+        return self.wa_users.get(admin_id)
 
     def name(self, kind: str, principal_id: str) -> Optional[str]:
         return self.names.get((kind, principal_id))
@@ -176,3 +183,37 @@ def same(current: Any, body: Dict[str, Any]) -> bool:
 
     inherit = bool(current.get("inherit", True)) if isinstance(current, dict) else True
     return inherit == body.get("inherit", True) and norm(_entries(current)) == norm(body.get("permissions", []))
+
+
+#: the right PAW requires to change an asset's permissions ("Full control" in the UI)
+SECURE = "secure"
+
+
+def principals_of_current_user(paw, principals: Principals) -> Optional[set]:
+    """``{(kind, id)}`` the logged-in user acts as in permissions: themselves, their
+    groups and EVERYONE. ``None`` when PAW does not say who the user is."""
+    try:
+        me = paw.users.get_current()
+        groups = paw.users.get_groups(me.id)
+    except Exception:  # noqa: BLE001 (best effort: callers then say they cannot tell)
+        return None
+    mine = {("group", "EVERYONE")}
+    user_id = principals.user_id_for(me.id)
+    if user_id:
+        mine.add(("user", user_id))
+    for group in groups:
+        group_id = principals.id("group", group.name or "")
+        if group_id:
+            mine.add(("group", group_id))
+    return mine
+
+
+def rights_of(effective: Any, mine: Iterable[Tuple[str, str]]) -> set:
+    """The rights the principals ``mine`` hold in an effective permissions document."""
+    mine = set(mine)
+    rights: set = set()
+    for entry in _entries(effective):
+        kind = _kind(entry)
+        if kind and (kind, entry[kind]) in mine:
+            rights.update(entry.get("permissions") or [])
+    return rights

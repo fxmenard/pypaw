@@ -97,6 +97,14 @@ PAWService                      entry point (like TM1py's TM1Service)
 Every service takes an optional `base_path`, so a deployment that exposes a resource
 elsewhere can be served without waiting for a release.
 
+## Permissions
+
+PAW only lets users with Full control change permissions, and an administrator only
+has it on the root of `/shared`. pypaw reads permissions everywhere and carries them in
+packages by name. Writing them is not reliable yet on PAW 2.1.25. See
+[docs/permissions.md](https://github.com/fxmenard/pypaw/blob/main/docs/permissions.md)
+for the rules, the workarounds and `examples/audit_permissions.py`.
+
 ## Contributing
 
 See [CONTRIBUTING.md](https://github.com/fxmenard/pypaw/blob/main/CONTRIBUTING.md); security reports go through [SECURITY.md](https://github.com/fxmenard/pypaw/blob/main/SECURITY.md). Run `pytest` (offline, no PAW needed) and `ruff check`.

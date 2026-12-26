@@ -27,3 +27,17 @@ def test_ids_under_other_keys_are_found_and_foreign_ids_are_missing():
     foreign = {"entries": [{"group": "671759617738b8f8547ef7e8", "by": "id", "permissions": ["open"]}]}
     body, missing = to_ids(foreign, Principals())
     assert body["permissions"] == [] and missing == ["group:671759617738b8f8547ef7e8"]
+
+
+def test_rights_of_combines_user_groups_and_everyone():
+    from pypaw.permissions import rights_of
+
+    effective = {
+        "permissions": [
+            {"user": "u1", "permissions": ["list"]},
+            {"group": "g1", "permissions": ["open", "secure"]},
+            {"group": "g2", "permissions": ["write"]},
+            {"group": "EVERYONE", "permissions": ["list"]},
+        ]
+    }
+    assert rights_of(effective, {("user", "u1"), ("group", "g1"), ("group", "EVERYONE")}) == {"list", "open", "secure"}
