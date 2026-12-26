@@ -94,9 +94,13 @@ what is missing.
   sends it. Writing permissions needs a session login.
 - **[Observed]** The API accepts explicit entries on an asset that still inherits,
   although the UI asks to untick "inherit permissions from parent folder" first.
+  **[Observed]** On a folder imported that way, the effective permissions PAW reported
+  came from the parent only: the folder's own entry did not count while it inherited.
   pypaw copies such assets as they are. When `--permissions-mode merge` adds rights to
   an asset that inherits, it copies the inherited rights as explicit entries and then
   cuts inheritance, so nobody loses access.
+- **[Observed]** Read answers list every user and group of the PAW, most with an empty
+  list. pypaw leaves those out of packages, of merges and of `show_permissions.py`.
 
 ## Before: `PUT .../permissions` drops the entries
 

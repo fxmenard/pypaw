@@ -181,7 +181,9 @@ def merge(current: Any, wanted: Dict[str, Any], inherited: Any = None) -> Dict[s
     inherit = bool(current.get("inherit", True)) if isinstance(current, dict) else True
     merged = {"permissions": _union(_entries(current) + list(wanted.get("permissions", []))), "inherit": inherit}
     if inherit and inherited is not None and not same(current, merged):
-        merged = {"permissions": _union(_entries(inherited) + merged["permissions"]), "inherit": False}
+        # PAW lists every principal in effective permissions, most with an empty list
+        copied = [e for e in _entries(inherited) if e.get("permissions")]
+        merged = {"permissions": _union(copied + merged["permissions"]), "inherit": False}
     return merged
 
 

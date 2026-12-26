@@ -4,9 +4,10 @@ Usage (same environment variables as smoke_test.py):
 
     python examples/show_permissions.py "shared/Some Folder/Some Book" [--env ENV]
 
-Prints the raw answer of GET assets('<id>')/permissions for the asset and its parent
-folder, and saves both to dumps/permissions_<env>.json, so the format can be compared
-between environments before packages carry permissions over.
+Prints the explicit and effective permissions of the asset and of its parent folder,
+by user login and group name, leaving out the principals without any right (PAW lists
+every user and group). --raw prints PAW's answers unchanged. The raw answers are always
+saved to dumps/permissions_<env>.json.
 """
 
 import argparse
@@ -18,6 +19,7 @@ from connect import connect
 
 from pypaw import PAWRestException
 from pypaw.package import resolve_folder_id
+from pypaw.permissions import Principals
 
 
 def find(paw, path):
@@ -41,9 +43,25 @@ def permissions(paw, asset):
     return result
 
 
+def summarize(label, document, principals):
+    if not isinstance(document, dict):
+        print(f"  {label}: {document}")
+        return
+    granted = [e for e in document.get("permissions", []) if e.get("permissions")]
+    origin = document.get("path")
+    print(f"  {label}: inherit={document.get('inherit')}" + (f", from {origin}" if label == "effective" else ""))
+    if not granted:
+        print("    (no explicit right)" if label == "explicit" else "    (nobody)")
+    for entry in granted:
+        kind = "user" if "user" in entry else "group"
+        name = principals.name(kind, entry[kind]) or entry[kind]
+        print(f"    {kind:5} {name}: {', '.join(entry['permissions'])}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("asset")
+    parser.add_argument("--raw", action="store_true", help="print PAW's answers unchanged")
     parser.add_argument("--env", help="environment named in environments.json (sets PAW_HOST)")
     parser.add_argument("--config", type=Path, default=Path("environments.json"))
     args = parser.parse_args()
@@ -57,7 +75,14 @@ def main():
     if "/" in parent:
         folder = find(paw, parent)
         dump["folder"] = {"path": parent, **permissions(paw, folder)}
-    print(json.dumps(dump, indent=1, ensure_ascii=False))
+    if args.raw:
+        print(json.dumps(dump, indent=1, ensure_ascii=False))
+    else:
+        principals = Principals.load(paw)
+        for part in dump.values():
+            print(f"\n{part['path']}" + (f" ({part['type']})" if "type" in part else ""))
+            for key in ("explicit", "effective"):
+                summarize(key, part[key], principals)
     out = Path("dumps") / f"permissions_{args.env or 'current'}.json"
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(dump, indent=1, ensure_ascii=False), encoding="utf-8")

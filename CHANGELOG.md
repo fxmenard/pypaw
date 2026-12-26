@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0a2] - 2026-12-26
+
 ### Changed
 - Permissions are written through the request PAW's web UI sends (undocumented
   `bulkpermissions` endpoint, one asset, not recursive) instead of
@@ -16,6 +18,8 @@ All notable changes to this project are documented here. The format follows
   explicit entries, then cuts inheritance.
 
 ### Added
+- `show_permissions.py` prints rights by user login and group name and leaves out the
+  principals without any right; `--raw` prints PAW's answers unchanged.
 - `examples/test_permission_write.py` checks permission writes on a throwaway folder.
 - Packages can carry permissions (`export_package(..., permissions=True)`, then
   `plan_import(..., principals=Principals.load(target))`): saved by user login and group
