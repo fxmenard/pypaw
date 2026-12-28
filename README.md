@@ -1,5 +1,9 @@
 # pypaw
 
+[![CI](https://github.com/fxmenard/pypaw/actions/workflows/ci.yml/badge.svg)](https://github.com/fxmenard/pypaw/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/pypaw)](https://pypi.org/project/pypaw/)
+[![Python versions](https://img.shields.io/pypi/pyversions/pypaw)](https://pypi.org/project/pypaw/)
+
 **pypaw** is a Python client for the REST API of IBM Planning Analytics Workspace (PAW),
 built in the spirit of [TM1py](https://github.com/cubewise-code/tm1py): one entry point,
 one service per kind of object, plain Python objects in return.
@@ -47,6 +51,11 @@ with PAWService(
     for book in paw.content.get_books("shared/Finance", recursive=True):
         print(book.name, book.id)
 ```
+
+The token cache holds a refresh token: treat it like a password. pypaw creates it
+readable by you only (mode 0600, folder 0700). On Windows those modes do not keep other
+users out; the folder's access rights do, so keep the cache in your user profile (the
+default `~/.pypaw/` is) and never in a shared or synced folder.
 
 Other ways in:
 

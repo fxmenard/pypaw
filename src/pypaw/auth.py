@@ -128,6 +128,27 @@ class _NoAuth(AuthBase):
         return request
 
 
+def _write_private(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` readable by its owner only, from the first byte.
+
+    The file is created with mode 0600 (its folder 0700) under a temporary name, then
+    moved over ``path``, so the token is never readable with default permissions, not
+    even briefly. On Windows these modes do not keep other users out: the folder's
+    access rights do (a user profile folder is private by default).
+    """
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.unlink(missing_ok=True)  # a leftover could carry wider permissions
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 class OAuthAuthorizationCode(AuthProvider):
     """OAuth 2.0 authorization-code flow against PAW's own authorization server.
 
@@ -249,12 +270,7 @@ class OAuthAuthorizationCode(AuthProvider):
         token["expires_at"] = time.time() + int(token.get("expires_in", 3600))
         self._token = token
         if self.token_cache:
-            self.token_cache.parent.mkdir(parents=True, exist_ok=True)
-            self.token_cache.write_text(json.dumps(token))
-            try:
-                os.chmod(self.token_cache, 0o600)
-            except OSError:
-                pass
+            _write_private(self.token_cache, json.dumps(token))
 
     def _load_cache(self) -> dict:
         if self.token_cache and self.token_cache.exists():

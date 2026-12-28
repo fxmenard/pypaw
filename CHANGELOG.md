@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- The OAuth token cache is created readable by its owner only from the start (mode
+  0600 under a temporary name, then moved into place), instead of being restricted
+  just after it was written. The README explains how to keep it private on Windows.
+
+### Added
+- README badges: CI, PyPI version, Python versions.
+
 ## [0.1.0a2] - 2026-12-26
 
 ### Changed

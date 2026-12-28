@@ -81,3 +81,18 @@ def test_session_login_failure_raises():
     responses.post("https://paw.example.com/login", status=401)
     with pytest.raises(PAWAuthenticationException):
         PAWService("paw.example.com", user="me", password="bad")
+
+
+def test_token_cache_is_private_from_the_start(tmp_path):
+    import os
+    import stat
+
+    from pypaw.auth import _write_private
+
+    path = tmp_path / "cache" / "token.json"
+    _write_private(path, '{"access_token": "x"}')
+    assert path.read_text(encoding="utf-8") == '{"access_token": "x"}'
+    assert [p.name for p in path.parent.iterdir()] == ["token.json"]
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
