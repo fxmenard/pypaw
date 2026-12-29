@@ -2,16 +2,17 @@
 
 Usage (same environment variables as smoke_test.py):
 
-    python examples/show_permissions.py "shared/Some Folder/Some Book" [--env ENV]
+    python examples/show_permissions.py "shared/Some Folder/Some Book" ["shared/Other"...] [--env ENV]
 
 Prints the explicit and effective permissions of the asset and of its parent folder,
 by user login and group name, leaving out the principals without any right (PAW lists
 every user and group). --raw prints PAW's answers unchanged. The raw answers are always
-saved to dumps/permissions_<env>.json.
+saved, one file per asset, to dumps/permissions_<env>_<asset>.json.
 """
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 import envconfig
@@ -60,7 +61,7 @@ def summarize(label, document, principals):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("asset")
+    parser.add_argument("assets", nargs="+", metavar="asset")
     parser.add_argument("--raw", action="store_true", help="print PAW's answers unchanged")
     parser.add_argument("--env", help="environment named in environments.json (sets PAW_HOST)")
     parser.add_argument("--config", type=Path, default=Path("environments.json"))
@@ -69,24 +70,26 @@ def main():
         envconfig.use(envconfig.load(args.config), args.env)
 
     paw = connect()
-    asset = find(paw, args.asset)
-    dump = {"asset": {"path": args.asset, "type": asset.type, **permissions(paw, asset)}}
-    parent = args.asset.strip("/").rpartition("/")[0]
-    if "/" in parent:
-        folder = find(paw, parent)
-        dump["folder"] = {"path": parent, **permissions(paw, folder)}
-    if args.raw:
-        print(json.dumps(dump, indent=1, ensure_ascii=False))
-    else:
-        principals = Principals.load(paw)
-        for part in dump.values():
-            print(f"\n{part['path']}" + (f" ({part['type']})" if "type" in part else ""))
-            for key in ("explicit", "effective"):
-                summarize(key, part[key], principals)
-    out = Path("dumps") / f"permissions_{args.env or 'current'}.json"
-    out.parent.mkdir(exist_ok=True)
-    out.write_text(json.dumps(dump, indent=1, ensure_ascii=False), encoding="utf-8")
-    print(f"\nSaved to {out}")
+    principals = None if args.raw else Principals.load(paw)
+    for path in args.assets:
+        asset = find(paw, path)
+        dump = {"asset": {"path": path, "type": asset.type, **permissions(paw, asset)}}
+        parent = path.strip("/").rpartition("/")[0]
+        if "/" in parent:
+            folder = find(paw, parent)
+            dump["folder"] = {"path": parent, **permissions(paw, folder)}
+        if args.raw:
+            print(json.dumps(dump, indent=1, ensure_ascii=False))
+        else:
+            for part in dump.values():
+                print(f"\n{part['path']}" + (f" ({part['type']})" if "type" in part else ""))
+                for key in ("explicit", "effective"):
+                    summarize(key, part[key], principals)
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", path.strip("/"))[-80:]
+        out = Path("dumps") / f"permissions_{args.env or 'current'}_{safe}.json"
+        out.parent.mkdir(exist_ok=True)
+        out.write_text(json.dumps(dump, indent=1, ensure_ascii=False), encoding="utf-8")
+        print(f"  saved to {out}")
     paw.logout()
 
 
