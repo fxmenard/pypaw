@@ -260,6 +260,7 @@ class Action:
     note: str = ""
     permissions: Optional[Dict[str, Any]] = None  # body for set_permissions, ids of the target
     missing: List[str] = field(default_factory=list)  # users/groups unknown on the target
+    written_id: str = ""  # the asset the permissions were written to (set by apply_import)
 
 
 def load_manifest(directory: "str | Path") -> Dict[str, Any]:
@@ -586,6 +587,7 @@ def apply_import(
                     saved.write_text(
                         json.dumps({"id": target.id, "path": action.path, "permissions": current}), "utf-8"
                     )
+                action.written_id = target.id  # for verify_permissions
                 if access is not None and access.is_granted(target.id):
                     access.set_final(target.id, action.permissions)
                     continue
@@ -594,6 +596,38 @@ def apply_import(
             action.note = f"HTTP {e.status_code}: {e.message[:200]}"
             failed.append(action)
     return failed
+
+
+def verify_permissions(paw, actions: List[Action]) -> List[Action]:
+    """Read back, at the very end, the permissions an import wrote, and return the actions
+    whose asset does not hold them (inheritance included). Run it after any temporary
+    access was put back: a later change on a parent must not go unnoticed."""
+
+    def norm(document):
+        document = document if isinstance(document, dict) else {}
+        entries = sorted(
+            (k, e[k], tuple(sorted(e.get("permissions") or [])))
+            for e in document.get("permissions", [])
+            for k in ("user", "group")
+            if k in e and e.get("permissions")
+        )
+        return bool(document.get("inherit", True)), entries
+
+    wrong = []
+    for action in actions:
+        if action.kind != "permissions" or not action.written_id or action.permissions is None:
+            continue
+        try:
+            held = paw.content.get_permissions(action.written_id)
+        except PAWRestException as e:
+            action.note = f"could not read back: HTTP {e.status_code}"
+            wrong.append(action)
+            continue
+        if norm(held) != norm(action.permissions):
+            inherit, entries = norm(held)
+            action.note = f"not held: PAW has inherit {'on' if inherit else 'off'} and {len(entries)} entries"
+            wrong.append(action)
+    return wrong
 
 
 def _backup_before_delete(paw, action: Action, backup_dir: Path) -> None:

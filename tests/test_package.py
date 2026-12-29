@@ -420,3 +420,15 @@ def test_nothing_is_deleted_when_another_change_failed(tmp_path):
     failed = apply_import(target, tmp_path / "pkg", actions, backup_dir=tmp_path / "bk")
     assert any(a.kind == "delete" and "other changes failed" in a.note for a in failed)
     assert "shared/Sales/Old" in target.content.items
+
+
+def test_verify_permissions_reports_writes_that_did_not_hold(tmp_path):
+    from pypaw.package import verify_permissions
+
+    _package_with_rights(tmp_path)
+    target = _target()
+    actions = [a for a in plan_import(target, tmp_path, "shared/Sales", principals=Principals.load(target))]
+    assert apply_import(target, tmp_path, actions, backup_dir=tmp_path / "bk") == []
+    # the fake records writes without storing them, like a PAW that ignored them
+    wrong = verify_permissions(target, actions)
+    assert [a.path for a in wrong] == ["shared/Sales/Plan"] and "not held" in wrong[0].note

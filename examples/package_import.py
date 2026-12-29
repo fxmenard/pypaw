@@ -49,6 +49,7 @@ from pypaw.package import (
     resolve_folder_id,
     restore_deleted,
     restore_permissions,
+    verify_permissions,
 )
 from pypaw.permissions import (
     SECURE,
@@ -297,7 +298,13 @@ def main():
             )
     else:
         failed = apply_import(paw, args.package, todo, rename, backup_dir=backup, progress=progress)
+    wrong = verify_permissions(paw, todo)  # at the very end, after temporary access was put back
     paw.logout()
+    if wrong:
+        print(f"\nERROR: {len(wrong)} permission changes did not hold (read back at the end):")
+        for a in wrong[:30]:
+            print(f"  {a.path}: {a.note}")
+        failed = failed + [a for a in wrong if a not in failed]
     print(f"\nDone: {len(todo) - len(failed)} written, {len(failed)} failed")
     for a in failed[:20]:
         print(f"  {a.kind} {a.path}: {a.note}")
@@ -308,8 +315,8 @@ def main():
         if (backup / "permissions").exists():
             print(f"Undo permission changes with: --env {args.env} --restore-permissions {backup}")
 
-    if args.grant_access and access_file.exists():
-        raise SystemExit(1)  # some permissions differ from the saved ones: the file is kept
+    if (args.grant_access and access_file.exists()) or failed:
+        raise SystemExit(1)  # something did not hold: details above
 
 
 if __name__ == "__main__":
