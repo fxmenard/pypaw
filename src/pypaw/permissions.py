@@ -220,6 +220,20 @@ def principals_of_current_user(paw, principals: Principals) -> Optional[set]:
     return mine
 
 
+def full_control_holders(document: Any, principals: Principals) -> List[str]:
+    """Names of the users and groups holding Full control (``secure``) in a permissions document.
+
+    Each name is prefixed with its kind, as in ``"group:Content admins"``. Ids with no known
+    name are returned as they are.
+    """
+    names = []
+    for entry in _entries(document):
+        kind = _kind(entry)
+        if kind and SECURE in (entry.get("permissions") or []):
+            names.append(f"{kind}:{principals.name(kind, entry[kind]) or entry[kind]}")
+    return names
+
+
 def rights_of(effective: Any, mine: Iterable[Tuple[str, str]]) -> set:
     """The rights the principals ``mine`` hold in an effective permissions document."""
     mine = set(mine)

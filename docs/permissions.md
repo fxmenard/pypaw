@@ -47,10 +47,16 @@ Pick the lightest option that works on your installation:
    - Their owner, someone with Full control there, must add the admin group once.
    - Run `examples/audit_permissions.py "shared/..."` to list these folders, who holds
      Full control in each, and whether you do. It only reads.
-3. **Joining a group that already has Full control** **[Untested]**.
+3. **Joining a group that already has Full control** **[Observed]**.
    - When a folder grants Full control to a group, an administrator who can manage
-     groups can join it, make the change, then leave.
+     groups can add themselves to it and gets access to the folder and its assets.
+     Tried by hand in the PAW UI, PAW 2.1.25.
    - It only helps where a group, not just named users, holds Full control.
+   - For automation, add the migration service account to these groups beforehand,
+     on purpose and with the groups' owners' agreement, rather than during a run.
+   - `examples/package_import.py` and `examples/audit_permissions.py` name the groups
+     holding Full control where you lack it. pypaw never adds an account to a group by
+     itself: raising an account's rights stays a human decision.
 
 pypaw never tries to get around these rules. When it cannot act, it says so and names
 what is missing.

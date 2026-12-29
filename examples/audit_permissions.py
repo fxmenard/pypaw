@@ -21,16 +21,13 @@ from connect import connect
 
 from pypaw import PAWRestException
 from pypaw.package import resolve_folder_id, walk
-from pypaw.permissions import SECURE, Principals, principals_of_current_user, rights_of
-
-
-def holders(document, principals):
-    names = []
-    for entry in document.get("permissions", []) if isinstance(document, dict) else []:
-        kind = "user" if "user" in entry else "group" if "group" in entry else None
-        if kind and SECURE in (entry.get("permissions") or []):
-            names.append(f"{kind}:{principals.name(kind, entry[kind]) or entry[kind]}")
-    return names
+from pypaw.permissions import (
+    SECURE,
+    Principals,
+    full_control_holders,
+    principals_of_current_user,
+    rights_of,
+)
 
 
 def main():
@@ -73,7 +70,9 @@ def main():
         you = "" if mine is None else ("yes" if SECURE in rights_of(effective, mine) else "no")
         cut += not inherit
         lacking += you == "no"
-        rows.append([path, kind, "yes" if inherit else "no", "; ".join(holders(effective, principals)), you, ""])
+        rows.append(
+            [path, kind, "yes" if inherit else "no", "; ".join(full_control_holders(effective, principals)), you, ""]
+        )
 
     env = args.env or "current"
     out = Path("dumps") / f"permissions_audit_{re.sub(r'[^A-Za-z0-9_-]', '_', env)}.csv"

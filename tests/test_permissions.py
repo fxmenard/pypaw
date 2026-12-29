@@ -41,3 +41,17 @@ def test_rights_of_combines_user_groups_and_everyone():
         ]
     }
     assert rights_of(effective, {("user", "u1"), ("group", "g1"), ("group", "EVERYONE")}) == {"list", "open", "secure"}
+
+
+def test_full_control_holders_names_groups_and_users():
+    from pypaw.permissions import full_control_holders
+
+    principals = Principals(names={("group", "g1"): "Content admins"})
+    document = {
+        "permissions": [
+            {"group": "g1", "permissions": ["list", "open", "write", "manage", "secure"]},
+            {"group": "g2", "permissions": ["list", "open"]},
+            {"user": "u9", "permissions": ["secure"]},
+        ]
+    }
+    assert full_control_holders(document, principals) == ["group:Content admins", "user:u9"]

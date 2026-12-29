@@ -35,7 +35,13 @@ from connect import connect
 
 from pypaw import PAWRestException
 from pypaw.package import apply_import, load_manifest, plan_import, resolve_folder_id, restore_permissions
-from pypaw.permissions import SECURE, Principals, principals_of_current_user, rights_of
+from pypaw.permissions import (
+    SECURE,
+    Principals,
+    full_control_holders,
+    principals_of_current_user,
+    rights_of,
+)
 
 DUMPS = Path("dumps")
 
@@ -55,11 +61,19 @@ def warn_without_full_control(paw, principals, target):
         if not folder_id:
             folder = folder.rpartition("/")[0]  # not created yet: its parent decides
             continue
-        if SECURE not in rights_of(paw.content.get_permissions(folder_id, effective=True), mine):
+        effective = paw.content.get_permissions(folder_id, effective=True)
+        if SECURE not in rights_of(effective, mine):
             print(
                 f"\nWARNING: you lack Full control on {folder!r}: PAW will not let you set permissions there. "
                 "See docs/permissions.md (or run audit_permissions.py)."
             )
+            holders = full_control_holders(effective, principals)
+            groups = [h.split(":", 1)[1] for h in holders if h.startswith("group:")]
+            if groups:
+                print(f"  Groups with Full control there: {', '.join(groups)}.")
+                print("  An administrator who manages groups can join one of them (see docs/permissions.md).")
+            elif holders:
+                print(f"  Only named users hold Full control there: {', '.join(h.split(':', 1)[1] for h in holders)}.")
         return
     print("\nNote: could not read the target folder's permissions to check your Full control.")
 
