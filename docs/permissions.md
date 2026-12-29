@@ -121,11 +121,15 @@ Status:
 - **[Observed]** `package_export.py --grant-access` on such a folder: every asset read
   (17 assets, 6 folders), 4 folders opened and put back, nothing left in the account's
   name afterwards.
-- **[Observed]** `package_import.py --grant-access` into a folder closed to the account:
-  30 changes written, 0 failed, the folder's permissions put back, nothing left in the
-  account's name afterwards. Whether the permissions written on the new assets held is
-  under review: the read-back of that version also accepted a principal listed with no
-  rights.
+- **[Observed]** `package_import.py --permissions --grant-access` into a folder closed to
+  the account: every permission change read back at the end as written (24 changes, 0
+  failed), the folder's own permissions aligned on the source, nothing left in the
+  account's name afterwards.
+- **[Observed, probable cause]** Saving a folder's permissions in the PAW UI with "Apply
+  permission changes recursively" checked (the default) seems to put every subfolder and
+  asset back to inheritance, wiping their own permissions. After such a save, rights
+  written by an import into that folder were gone. Clear that box when you only mean to
+  change the folder itself. pypaw always writes one asset at a time (`recursive=false`).
 
 ## What pypaw does with permissions
 
