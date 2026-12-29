@@ -113,9 +113,11 @@ Status:
   manifest's `errors`.
 - **[IBM]** Full control on a folder does not reach a subfolder or an asset that
   cuts inheritance: each such level needs its own grant, which `--grant-access` does.
-- **[Untested]** Through the API, that the grants along the chain make the asset readable.
-  `examples/test_grant_existing.py` checks it: it finds an asset you cannot read, grants
-  each level down to it, reads it, puts everything back and compares.
+- **[Observed]** Through the API, on an existing folder: a dashboard refused (403) became
+  readable once the administrator had Full control on the folder and on the subfolder that
+  cut inheritance, and was refused again once the exact permissions were put back.
+  Checked with `examples/test_grant_existing.py` (`--check` lists, read only, any entry
+  left in your name).
 
 ## What pypaw does with permissions
 
