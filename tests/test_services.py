@@ -233,3 +233,21 @@ def test_set_permissions_fails_when_paw_drops_the_entries(paw):
         assert "kept 0 of 1" in str(e)
     else:
         raise AssertionError("expected a failure")
+
+
+@responses.activate
+def test_group_members_are_read_page_after_page(paw):
+    url = f"{API}/useradmin/groups/G1/users"
+    page1 = [{"id": f"U{i}", "loginId": f"u{i}"} for i in range(200)]
+    page2 = [{"id": "U200", "loginId": "u200"}]
+    responses.get(
+        url,
+        json={"totalCount": 201, "value": page1},
+        match=[responses.matchers.query_param_matcher({"limit": "200", "offset": "0"})],
+    )
+    responses.get(
+        url,
+        json={"totalCount": 201, "value": page2},
+        match=[responses.matchers.query_param_matcher({"limit": "200", "offset": "200"})],
+    )
+    assert len(paw.groups.get_users("G1")) == 201

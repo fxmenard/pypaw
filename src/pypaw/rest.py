@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -78,6 +78,9 @@ class RestService:
     def url(self, path: str) -> str:
         """Turn ``/content/assets`` into an absolute URL under :attr:`api_root`."""
         if path.startswith(("http://", "https://")):
+            # credentials go with every request: never send them to another server
+            if urlsplit(path.lower())[:2] != urlsplit(self.root_url.lower())[:2]:
+                raise ValueError(f"{path!r} is not on this PAW ({self.root_url}): refusing to send credentials there")
             return path
         return f"{self.api_root}/{path.lstrip('/')}"
 
@@ -85,7 +88,11 @@ class RestService:
     def request(self, method: str, path: str, **kwargs) -> requests.Response:
         # fail fast on a wrong host or port, but give slow answers time to come
         kwargs.setdefault("timeout", (self.connect_timeout, self.timeout))
-        response = self._s.request(method, self.url(path), **kwargs)
+        url = self.url(path)
+        response = self._s.request(method, url, **kwargs)
+        if response.status_code == 401 and self.auth.relogin():
+            # the session expired during a long run: log in again and retry once
+            response = self._s.request(method, url, **kwargs)
         if "json" in response.headers.get("Content-Type", "").lower():
             # JSON is always UTF-8 (RFC 8259); PAW may announce or imply ISO-8859-1, which garbles accents
             response.encoding = "utf-8"

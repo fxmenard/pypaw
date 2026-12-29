@@ -18,7 +18,8 @@ class PAWService:
 
     Pick one way to authenticate:
 
-    * ``client_id`` (+ ``client_secret``): OAuth authorization-code flow, opens a browser once;
+    * ``client_id`` (+ ``client_secret``): OAuth authorization-code flow, opens a browser once
+      (``interactive=False`` for unattended scripts: fail instead of opening a browser);
     * ``access_token``: a bearer token (string or callable) you already have;
     * ``api_key`` + ``tenant``: Planning Analytics as a Service API key;
     * ``user`` + ``password`` (+ ``namespace`` for CAM): log in like the web UI (experimental);
@@ -48,6 +49,7 @@ class PAWService:
         ssl: bool = True,
         verify: "bool | str" = True,
         timeout: Optional[float] = 120,
+        interactive: bool = True,
         **rest_kwargs,
     ):
         if auth is None and user is not None:
@@ -58,6 +60,8 @@ class PAWService:
             auth = self._build_auth(
                 address, ssl, verify, client_id, client_secret, redirect_uri, token_cache, access_token, api_key
             )
+            if isinstance(auth, OAuthAuthorizationCode):
+                auth.interactive = interactive
         self._rest = RestService(address, auth, tenant=tenant, ssl=ssl, verify=verify, timeout=timeout, **rest_kwargs)
         self.content = ContentService(self._rest)
         self.databases = DatabaseService(self._rest)

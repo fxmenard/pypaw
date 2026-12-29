@@ -14,6 +14,10 @@
 built in the spirit of [TM1py](https://github.com/cubewise-code/tm1py): one entry point,
 one service per kind of object, plain Python objects in return.
 
+pypaw complements TM1py, it does not replace it: TM1py works with TM1 itself (cubes,
+dimensions, processes), pypaw with what lives in PAW (books, folders, permissions, users)
+and hands you a TM1py connection through PAW when you need both.
+
 > Status: alpha. The API surface follows IBM's documentation and Postman collection;
 > endpoints are being validated against live PAW releases. Feedback and pull requests welcome.
 
@@ -25,7 +29,27 @@ one service per kind of object, plain Python objects in return.
 | `paw.databases` | list, start, stop, restart; create, delete, backups (TM1 12) | 2.1.24 / 3.1.11 |
 | `paw.users`, `paw.groups` | users, groups, membership, bulk operations | 2.1.25 / 3.1.12 |
 | `paw.tm1("db")` | a full **TM1py** `TM1Service`, routed through PAW with the same login | 2.1.21 / 3.1.8 |
-| `paw.rest` | raw `GET/POST/PUT/PATCH/DELETE` for anything not wrapped yet | |
+| `paw.rest` | raw `GET/POST/PUT/PATCH/DELETE` for anything not wrapped yet (this PAW only) | |
+
+## Compatibility
+
+What has been run against a live PAW, and how. Everything else follows IBM's
+documentation but has not been tried yet: reports are welcome.
+
+| Feature | PAW Local 2.1.25, session login | PAW Local 2.1.25, OAuth | PAW 3.x / SaaS, TM1 12 |
+|---|---|---|---|
+| Sign in | tested | tested (authorization code + PKCE) | not tested (API key) |
+| List folders and books, read their JSON | tested | tested | not tested |
+| Update a book in place (same id, permissions kept) | tested | tested | not tested |
+| Package export | tested | not tested | not tested |
+| Package import, instance remap, deploy to another PAW | tested | not tested | not tested |
+| Read permissions | tested | tested | not tested |
+| Write permissions | tested | not possible (PAW refuses it, see [permissions](https://github.com/fxmenard/pypaw/blob/main/docs/permissions.md)) | not tested |
+| List databases | tested | not tested | not tested |
+| List users, rename a user | tested | not tested | not tested |
+| Groups and their members | not tested | not tested | not tested |
+| `paw.tm1("db")` TM1py bridge | not tested | tested | not tested |
+| Database start/stop, backups | not tested | not tested | not tested |
 
 ## Install
 

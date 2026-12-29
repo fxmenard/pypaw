@@ -96,3 +96,32 @@ def test_token_cache_is_private_from_the_start(tmp_path):
     if os.name == "posix":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
         assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+@responses.activate
+def test_session_login_logs_in_again_when_the_session_expires():
+    responses.post(
+        "https://paw.example.com/login",
+        headers={"Set-Cookie": "paSession=abc; Path=/", "x-csrf-token": "csrf1"},
+        json={},
+    )
+    url = "https://paw.example.com/api/v1/useradmin/users/me"
+    responses.get(url, status=401, json={"authenticate": {"location": "/login"}})
+    responses.get(url, json={"id": "U1", "loginId": "me"})
+    paw = PAWService("paw.example.com", user="me", password="pw")
+    assert paw.users.get_current().id == "U1"
+    assert [c.request.url for c in responses.calls].count("https://paw.example.com/login") == 2
+
+
+@responses.activate
+def test_oauth_without_a_token_fails_instead_of_opening_a_browser(tmp_path):
+    auth = make(tmp_path, interactive=False)
+    with pytest.raises(PAWAuthenticationException, match="interactive"):
+        auth.get_token()
+
+
+def test_rest_refuses_absolute_urls_on_another_server():
+    paw = PAWService("paw.example.com", access_token="t")
+    assert paw.rest.url("https://PAW.example.com/neo/x") == "https://PAW.example.com/neo/x"
+    with pytest.raises(ValueError, match="not on this PAW"):
+        paw.rest.url("https://evil.example.net/steal")

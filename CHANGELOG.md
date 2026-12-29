@@ -7,12 +7,24 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Security
+- `paw.rest` refuses absolute URLs on another server, so credentials are only ever sent
+  to the PAW you connected to.
 - The OAuth token cache is created readable by its owner only from the start (mode
   0600 under a temporary name, then moved into place), instead of being restricted
   just after it was written. The README explains how to keep it private on Windows.
 
 ### Added
-- README badges: CI, PyPI version, Python versions.
+- README badges: CI, PyPI version, Python versions; a compatibility table of what was
+  run against a live PAW, per login mode; how pypaw relates to TM1py.
+- `OAuthAuthorizationCode(interactive=False)` / `PAWService(..., interactive=False)`:
+  unattended scripts fail with a clear message instead of opening a browser when no
+  token can be refreshed.
+- Session login logs in again, once, when PAW ends the session during a long run (401).
+- CI also tests Python 3.12.
+
+### Fixed
+- `GroupService.get_users` and `UserService.get_groups` read every page (PAW pages user
+  lists by 200), so large groups are no longer cut short.
 
 ## [0.1.0a2] - 2026-12-26
 

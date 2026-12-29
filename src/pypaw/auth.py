@@ -43,6 +43,10 @@ class AuthProvider(AuthBase):
         """Return a bearer token, or None for providers that do not use one."""
         return None
 
+    def relogin(self) -> bool:
+        """Log in again after the server ended the session; True if a retry makes sense."""
+        return False
+
     def __call__(self, request: requests.PreparedRequest) -> requests.PreparedRequest:
         token = self.get_token()
         if token:
@@ -97,9 +101,24 @@ class SessionLogin(AuthProvider):
         self.login_path = login_path
         self.csrf_token: Optional[str] = None
         self._session: Optional[requests.Session] = None
+        self._root_url = ""
+        self._verify: "bool | str" = True
 
     def attach(self, session: requests.Session, root_url: str, verify: "bool | str" = True) -> None:
-        self._session = session
+        self._session, self._root_url, self._verify = session, root_url, verify
+        self._login()
+
+    def relogin(self) -> bool:
+        """PAW ended the session (expired or logged out): log in again with the same account."""
+        if self._session is None:
+            return False
+        self._session.cookies.clear()
+        self.csrf_token = None
+        self._login()
+        return True
+
+    def _login(self) -> None:
+        session, root_url, verify = self._session, self._root_url, self._verify
         body = {"username": self.user, "password": self._password}
         if self.namespace:
             body["namespace"] = self.namespace
@@ -155,7 +174,9 @@ class OAuthAuthorizationCode(AuthProvider):
     The first call opens the user's browser on ``/oauth2/authorize`` and listens on
     the loopback ``redirect_uri`` (which must be registered in PAW > Administration >
     Integrations). Tokens are refreshed with the refresh token when PAW issues one,
-    and can be cached in a JSON file so scripts only prompt once.
+    and can be cached in a JSON file so scripts only prompt once. Unattended scripts
+    should pass ``interactive=False``: when no token can be refreshed they then fail
+    with a clear message instead of waiting for a browser sign-in.
     """
 
     def __init__(
@@ -170,8 +191,10 @@ class OAuthAuthorizationCode(AuthProvider):
         use_pkce: bool = True,
         timeout: float = 120,
         verify: "bool | str" = True,
+        interactive: bool = True,
     ):
         self.paw_url = paw_url.rstrip("/")
+        self.interactive = interactive
         self.client_id = client_id
         self.client_secret = client_secret
         self.redirect_uri = redirect_uri
@@ -204,6 +227,11 @@ class OAuthAuthorizationCode(AuthProvider):
                     return self._token["access_token"]
                 except PAWAuthenticationException:
                     self._token = {}
+            if not self.interactive:
+                raise PAWAuthenticationException(
+                    "No valid OAuth token and interactive=False: sign in once interactively to fill "
+                    f"the token cache{f' ({self.token_cache})' if self.token_cache else ''}, then run again"
+                )
             self._interactive_login()
             return self._token["access_token"]
 
