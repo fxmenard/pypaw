@@ -8,7 +8,7 @@ from urllib.parse import quote
 from pypaw.exceptions import PAWRestException
 from pypaw.objects import Asset
 from pypaw.rest import odata_quote
-from pypaw.services.base import ObjectService, value_list
+from pypaw.services.base import ObjectService, strict_value_list, value_list
 
 
 def clean_content(content: Any) -> Any:
@@ -65,7 +65,7 @@ class ContentService(ObjectService):
         self, folder_path: str = "shared", asset_type: Optional[str] = None, recursive: bool = False
     ) -> List[Asset]:
         params = {"$filter": f"type eq '{asset_type}'"} if asset_type and not recursive else None
-        children = [Asset.from_dict(a) for a in value_list(self._get_by_path(folder_path, "/assets", params))]
+        children = [Asset.from_dict(a) for a in strict_value_list(self._get_by_path(folder_path, "/assets", params))]
         if not recursive:
             return children
         result = []
@@ -80,7 +80,7 @@ class ContentService(ObjectService):
     def get_children_by_id(self, folder_id: str) -> List[Asset]:
         """Children of a folder given by id: avoids path lookups, which some PAW versions refuse below the top level."""
         url = self._path(f"assets('{odata_quote(folder_id)}')/assets")
-        return [Asset.from_dict(a) for a in value_list(self._rest.GET(url).json())]
+        return [Asset.from_dict(a) for a in strict_value_list(self._rest.GET(url).json())]
 
     def get_books(self, folder_path: str = "shared", recursive: bool = False) -> List[Asset]:
         return self.get_children(folder_path, "book", recursive)

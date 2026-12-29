@@ -258,3 +258,16 @@ def test_groups_from_the_user_admin_api_have_names():
 
     group = Group.from_dict({"groupId": "G1", "displayName": "Finance", "description": "d"})
     assert (group.id, group.name) == ("G1", "Finance")
+
+
+@responses.activate
+def test_unreadable_listing_is_an_error_not_an_empty_folder(paw):
+    import pytest
+
+    from pypaw import PAWRestException
+
+    responses.get(f"{API}/content/assets('f1')/assets", json={"error": {"message": "no access"}})
+    with pytest.raises(PAWRestException):
+        paw.content.get_children_by_id("f1")
+    responses.get(f"{API}/content/assets('f2')/assets", json={"value": []})
+    assert paw.content.get_children_by_id("f2") == []

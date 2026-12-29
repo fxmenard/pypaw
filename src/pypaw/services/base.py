@@ -19,6 +19,19 @@ def value_list(payload: Any) -> List[Dict[str, Any]]:
     return []
 
 
+def strict_value_list(payload: Any) -> List[Dict[str, Any]]:
+    """Like :func:`value_list`, but an answer in no known shape raises instead of reading as
+    empty: an unreadable folder must never pass for an empty one."""
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for key in ("value", "items", "data", "results", "assets", "Assets"):
+            if isinstance(payload.get(key), list):
+                return payload[key]
+    shape = sorted(payload)[:10] if isinstance(payload, dict) else type(payload).__name__
+    raise PAWRestException(f"unexpected answer listing assets (no list found; keys: {shape})", 0)
+
+
 class ObjectService:
     #: path of this service's resources under ``/api/v1`` (overridable per instance)
     base_path: str = ""
