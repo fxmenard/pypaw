@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
 - CI also tests Python 3.12.
 
 ### Fixed
+- Groups read from the user admin API get their name and id (`displayName`, `groupId`
+  on PAW 2.1.25); they had none, so groups could not be found by name and the caller's
+  own groups were missed when checking Full control.
 - `GroupService.get_users` and `UserService.get_groups` read every page (PAW pages user
   lists by 200), so large groups are no longer cut short.
 

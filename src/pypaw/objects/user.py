@@ -31,3 +31,9 @@ class Group(PAWObject):
     id: Optional[str] = None
     name: Optional[str] = None
     description: Optional[str] = None
+
+    # the user admin API names groups by displayName (PAW 2.1.25)
+    ALIASES = {
+        "id": ("id", "groupId"),
+        "name": ("displayName", "name", "groupName"),
+    }

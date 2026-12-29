@@ -9,6 +9,7 @@ the PAW UI (PAW pages user lists, pypaw reads every page).
 """
 
 import argparse
+import difflib
 from pathlib import Path
 
 import envconfig
@@ -25,9 +26,16 @@ def main():
         envconfig.use(envconfig.load(args.config), args.env)
 
     paw = connect()
-    match = next((g for g in paw.groups.get_all() if (g.name or "").lower() == args.group.lower()), None)
+    groups = paw.groups.get_all()
+    match = next((g for g in groups if (g.name or "").strip().lower() == args.group.strip().lower()), None)
     if match is None:
-        raise SystemExit(f"Group {args.group!r} not found")
+        close = difflib.get_close_matches(args.group, [g.name or "" for g in groups], n=5, cutoff=0.5)
+        print(f"Group {args.group!r} not found among {len(groups)} groups.")
+        if close:
+            print("Close names: " + ", ".join(repr(c) for c in close))
+        if groups:
+            print(f"Keys PAW gives for a group: {sorted(groups[0].raw)}")
+        raise SystemExit(1)
     members = paw.groups.get_users(match.id)
     for user in sorted(members, key=lambda u: (u.login_id or "").lower()):
         print(f"  {user.login_id}  {user.name or ''}")

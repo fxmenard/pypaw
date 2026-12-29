@@ -251,3 +251,10 @@ def test_group_members_are_read_page_after_page(paw):
         match=[responses.matchers.query_param_matcher({"limit": "200", "offset": "200"})],
     )
     assert len(paw.groups.get_users("G1")) == 201
+
+
+def test_groups_from_the_user_admin_api_have_names():
+    from pypaw.objects import Group
+
+    group = Group.from_dict({"groupId": "G1", "displayName": "Finance", "description": "d"})
+    assert (group.id, group.name) == ("G1", "Finance")
