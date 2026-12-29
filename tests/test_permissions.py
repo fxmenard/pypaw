@@ -55,3 +55,13 @@ def test_full_control_holders_names_groups_and_users():
         ]
     }
     assert full_control_holders(document, principals) == ["group:Content admins", "user:u9"]
+
+
+def test_same_ignores_principals_listed_without_rights():
+    from pypaw.permissions import same
+
+    current = {
+        "inherit": False,
+        "permissions": [{"group": "g1", "permissions": ["list"]}, {"group": "g2", "permissions": []}],
+    }
+    assert same(current, {"inherit": False, "permissions": [{"group": "g1", "permissions": ["list"]}]})

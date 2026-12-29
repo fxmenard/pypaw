@@ -191,7 +191,12 @@ def same(current: Any, body: Dict[str, Any]) -> bool:
     """Whether ``body`` would change nothing on an asset whose permissions are ``current``."""
 
     def norm(entries):
-        return sorted((_kind(e), e[_kind(e)], tuple(sorted(e.get("permissions") or []))) for e in entries if _kind(e))
+        # PAW lists every principal, most with no right: only entries that grant something count
+        return sorted(
+            (_kind(e), e[_kind(e)], tuple(sorted(e.get("permissions") or [])))
+            for e in entries
+            if _kind(e) and e.get("permissions")
+        )
 
     inherit = bool(current.get("inherit", True)) if isinstance(current, dict) else True
     return inherit == body.get("inherit", True) and norm(_entries(current)) == norm(body.get("permissions", []))
