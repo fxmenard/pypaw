@@ -47,7 +47,7 @@ documentation but has not been tried yet: reports are welcome.
 | Write permissions | tested | not possible (PAW refuses it, see [permissions](https://github.com/fxmenard/pypaw/blob/main/docs/permissions.md)) | not tested |
 | List databases | tested | not tested | not tested |
 | List users, rename a user | tested | not tested | not tested |
-| Groups and their members | not tested | not tested | not tested |
+| Groups and their members (all pages) | tested | not tested | not tested |
 | `paw.tm1("db")` TM1py bridge | not tested | tested | not tested |
 | Database start/stop, backups | not tested | not tested | not tested |
 
