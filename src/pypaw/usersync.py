@@ -353,3 +353,102 @@ def suggestions_to_rules(suggestions: "Suggestions | Iterable[Suggestion]") -> D
         draft["broad_paw_groups"] = [{"paw": g, "members": n} for g, n in suggestions.broad_groups]
         draft["too_small"] = [{"instance": i, "tm1": g, "members": n} for i, g, n in suggestions.too_small]
     return draft
+
+
+@dataclass
+class Explanation:
+    """How well TM1 groups reproduce one PAW group's members."""
+
+    paw_group: str
+    members: int
+    terms: List[Tuple[str, str]] = field(default_factory=list)  # (database, TM1 group), in pick order
+    covered: Set[str] = field(default_factory=set)  # members explained by the terms
+    missing: Set[str] = field(default_factory=set)  # members no term explains
+    extra: Set[str] = field(default_factory=set)  # term members not in the PAW group
+
+    @property
+    def coverage(self) -> float:
+        return len(self.covered) / self.members if self.members else 0.0
+
+
+def explain_paw_groups(
+    tm1: Tm1Side, paw: Dict[str, PawUser], min_precision: float = 0.8, max_terms: int = 10, min_gain: int = 1
+) -> List[Explanation]:
+    """For each PAW group, the few TM1 groups whose union best reproduces its members.
+
+    A TM1 group is a candidate when at least ``min_precision`` of its members (known to
+    PAW) are in the PAW group. Candidates are then picked greedily, each time the one
+    adding the most members not yet covered, until no candidate adds ``min_gain``
+    members or ``max_terms`` are picked. One row per PAW group, worst coverage first:
+    groups TM1 explains poorly are where the mapping needs a human.
+    """
+    tm1_members: Dict[Tuple[str, str], Set[str]] = {}
+    for user in tm1.users.values():
+        if user.login in paw:
+            for pair in user.groups:
+                if pair[1].lower() not in TM1_BUILTIN_GROUPS:
+                    tm1_members.setdefault(pair, set()).add(user.login)
+    paw_members: Dict[str, Set[str]] = {}
+    for user in paw.values():
+        for group in user.groups:
+            paw_members.setdefault(group, set()).add(user.login)
+    rows = []
+    for paw_group, members in sorted(paw_members.items()):
+        candidates = {pair: m for pair, m in tm1_members.items() if m and len(m & members) / len(m) >= min_precision}
+        row = Explanation(paw_group, len(members))
+        covered: Set[str] = set()
+        union: Set[str] = set()
+        while len(row.terms) < max_terms and candidates:
+            pair, m = max(candidates.items(), key=lambda kv: (len(kv[1] & members - covered), -len(kv[1] - members)))
+            if len(m & members - covered) < min_gain:
+                break
+            row.terms.append(pair)
+            covered |= m & members
+            union |= m
+            del candidates[pair]
+        row.covered, row.missing, row.extra = covered, members - covered, union - members
+        rows.append(row)
+    return sorted(rows, key=lambda r: (r.coverage, -r.members))
+
+
+def explanations_to_rules(rows: Iterable[Explanation], min_coverage: float = 0.0) -> Dict[str, Any]:
+    """A rules file from :func:`explain_paw_groups`, one exact rule per picked term."""
+    rules = []
+    for row in rows:
+        if row.coverage < min_coverage:
+            continue
+        for instance, group in row.terms:
+            rules.append({"tm1": group, "instance": instance, "paw": row.paw_group})
+    return {"strip_domain": True, "ignore_users": [], "rules": rules}
+
+
+def save_snapshot(tm1: Tm1Side, paw: Dict[str, PawUser], path: Any) -> None:
+    """Keep what was read (logins and group names) in a JSON file, to try rules again
+    without reading every database. It holds user logins: keep it out of git."""
+    import json
+    from pathlib import Path
+
+    data = {
+        "tm1": {
+            "read": tm1.read,
+            "failed": tm1.failed,
+            "users": {
+                k: {"names": sorted(u.names), "instances": sorted(u.instances), "groups": sorted(u.groups)}
+                for k, u in tm1.users.items()
+            },
+        },
+        "paw": {k: {"name": u.name, "state": u.state, "groups": sorted(u.groups)} for k, u in paw.items()},
+    }
+    Path(path).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def load_snapshot(path: Any) -> Tuple[Tm1Side, Dict[str, PawUser]]:
+    import json
+    from pathlib import Path
+
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    side = Tm1Side(read=data["tm1"]["read"], failed=data["tm1"]["failed"])
+    for key, u in data["tm1"]["users"].items():
+        side.users[key] = Tm1User(key, set(u["names"]), {tuple(g) for g in u["groups"]}, set(u["instances"]))
+    paw = {k: PawUser(k, u["name"], u["state"], set(u["groups"])) for k, u in data["paw"].items()}
+    return side, paw

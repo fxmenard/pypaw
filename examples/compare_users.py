@@ -4,7 +4,8 @@ Usage (OAuth login: the TM1 databases are reached through PAW):
 
     python examples/compare_users.py --all-tm1 --rules user_rules.json [--env ENV]
     python examples/compare_users.py --tm1 Sales Finance --rules user_rules.json
-    python examples/compare_users.py --all-tm1 --suggest     # draft rules from shared members
+    python examples/compare_users.py --all-tm1 --explain     # per PAW group, the TM1 groups behind it
+    python examples/compare_users.py --snapshot dumps/users_snapshot_ENV.json --explain   # no re-reading
 
 The reference is the union of the TM1 databases read: a user declared in one of them
 only is not "gone". A database that cannot be read is reported, and nobody is then
@@ -25,6 +26,14 @@ holding most of its members (score: share of the TM1 group found in the PAW grou
 far more often than other users (lift). PAW groups most users are in, and TM1 groups
 too small to judge, are listed apart; "patterns" proposes one rule for TM1 groups that
 differ only by a scope (X_EMEA, X_APAC -> ^X_.*$). Review it, then use it as --rules.
+
+--explain starts from the PAW groups instead: for each, the few TM1 groups whose union
+best reproduces its members, with the share covered, the members left unexplained and
+the extra people those TM1 groups would add. It writes dumps/paw_groups_explained_<env>.csv
+and a rules draft dumps/user_rules_explained_<env>.json.
+
+Every run that reads TM1 and PAW saves dumps/users_snapshot_<env>.json (logins and
+group names; dumps/ is git-ignored); --snapshot reuses it without reading again.
 """
 
 import argparse
@@ -36,42 +45,82 @@ from pathlib import Path
 import envconfig
 from connect import connect
 
-from pypaw.usersync import SyncRules, compare, read_paw, read_tm1, suggest_rules, suggestions_to_rules
+from pypaw.usersync import (
+    SyncRules,
+    compare,
+    explain_paw_groups,
+    explanations_to_rules,
+    load_snapshot,
+    read_paw,
+    read_tm1,
+    save_snapshot,
+    suggest_rules,
+    suggestions_to_rules,
+)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--snapshot", type=Path, help="reuse what an earlier run saved instead of reading TM1 and PAW")
     which.add_argument("--tm1", nargs="+", metavar="DATABASE", help="TM1 databases, as PAW names them")
     which.add_argument("--all-tm1", action="store_true", help="every TM1 database this PAW lists")
     parser.add_argument("--rules", type=Path, help="JSON mapping of TM1 groups to PAW groups")
     parser.add_argument("--suggest", action="store_true", help="draft rules from members shared by groups")
+    parser.add_argument("--explain", action="store_true", help="per PAW group, the TM1 groups that reproduce it")
     parser.add_argument("--min-score", type=float, default=0.8, help="for --suggest (default 0.8)")
     parser.add_argument("--min-lift", type=float, default=2.0, help="for --suggest (default 2)")
     parser.add_argument("--env", help="environment named in environments.json (sets PAW_HOST)")
     parser.add_argument("--config", type=Path, default=Path("environments.json"))
     args = parser.parse_args()
-    if not args.rules and not args.suggest:
-        parser.error("give --rules, or --suggest to draft them")
+    if not (args.rules or args.suggest or args.explain):
+        parser.error("give --rules, or --explain / --suggest to draft them")
     if args.env:
         envconfig.use(envconfig.load(args.config), args.env)
 
     rules = SyncRules.from_dict(json.loads(args.rules.read_text(encoding="utf-8"))) if args.rules else SyncRules()
-    paw = connect()
-    names = paw.databases.get_all_names() if args.all_tm1 else args.tm1
-    print(f"Reading {len(names)} TM1 databases")
-    tm1_side = read_tm1(
-        {db: (lambda db=db: paw.tm1(db)) for db in names},
-        rules,
-        on_error=lambda db, e: print(f"  cannot read {db}: {type(e).__name__}"),
-    )
-    print(f"  read {len(tm1_side.read)}, failed {len(tm1_side.failed)}")
     env = args.env or "current"
     Path("dumps").mkdir(exist_ok=True)
+    snapshot = Path("dumps") / f"users_snapshot_{env}.json"
+    paw = None
+    if args.snapshot:
+        tm1_side, paw_all = load_snapshot(args.snapshot)
+        print(f"Loaded {args.snapshot}: {len(tm1_side.users)} TM1 users, {len(paw_all)} PAW users")
+    else:
+        paw = connect()
+        names = paw.databases.get_all_names() if args.all_tm1 else args.tm1
+        print(f"Reading {len(names)} TM1 databases")
+        tm1_side = read_tm1(
+            {db: (lambda db=db: paw.tm1(db)) for db in names},
+            rules,
+            on_error=lambda db, e: print(f"  cannot read {db}: {type(e).__name__}"),
+        )
+        print(f"  read {len(tm1_side.read)}, failed {len(tm1_side.failed)}")
+        print("Reading PAW users and the members of every group")
+        paw_all = read_paw(paw, rules)
+        save_snapshot(tm1_side, paw_all, snapshot)
+        print(f"Saved {snapshot} (reuse it with --snapshot; it holds logins, keep it private)")
+
+    if args.explain:
+        rows = explain_paw_groups(tm1_side, paw_all)
+        out = Path("dumps") / f"paw_groups_explained_{env}.csv"
+        with out.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["paw_group", "members", "coverage", "covered", "missing", "extra", "tm1_groups"])
+            for r in rows:
+                terms = "; ".join(f"{i}:{g}" for i, g in r.terms)
+                writer.writerow(
+                    [r.paw_group, r.members, f"{r.coverage:.0%}", len(r.covered), len(r.missing), len(r.extra), terms]
+                )
+        draft = Path("dumps") / f"user_rules_explained_{env}.json"
+        draft.write_text(json.dumps(explanations_to_rules(rows), indent=1, ensure_ascii=False), encoding="utf-8")
+        print(f"\n{'members':>8} {'covered':>8} {'extra':>6} {'groups':>6}  PAW group")
+        for r in sorted(rows, key=lambda r: -r.members):
+            print(f"{r.members:8} {r.coverage:8.0%} {len(r.extra):6} {len(r.terms):6}  {r.paw_group}")
+        print(f"\nDetails: {out}\nRules: {draft}")
 
     if args.suggest:
-        print("Reading PAW users and the members of every group")
-        found = suggest_rules(tm1_side, read_paw(paw, rules), min_score=args.min_score, min_lift=args.min_lift)
+        found = suggest_rules(tm1_side, paw_all, min_score=args.min_score, min_lift=args.min_lift)
         draft = suggestions_to_rules(found)
         out = Path("dumps") / f"user_rules_draft_{env}.json"
         out.write_text(json.dumps(draft, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -84,13 +133,15 @@ def main():
                 print(f"  {members:6}  {name}")
         print(f"{len(found.too_small)} TM1 groups too small to judge (listed in the draft)")
         print(f"Draft: {out}")
-        if not args.rules:
+    if not args.rules:
+        if paw:
             paw.logout()
-            return
+        return
 
     managed = rules.managed_paw_groups(tm1_side.pairs())
-    print(f"Reading PAW users and the members of {len(managed)} managed groups")
-    paw_side = read_paw(paw, rules, group_names=managed)
+    paw_side = {
+        k: type(u)(u.login, u.name, u.state, {g for g in u.groups if g.lower() in managed}) for k, u in paw_all.items()
+    }
     rows = compare(tm1_side, paw_side, rules)
 
     counts = Counter(r.status for r in rows)
@@ -100,7 +151,7 @@ def main():
     if tm1_side.failed:
         print(f"\nWARNING: {len(tm1_side.failed)} TM1 databases could not be read; departures and extra groups")
         print("are not judged. Unreadable: " + ", ".join(sorted(tm1_side.failed)))
-    known = {(g.name or "").lower() for g in paw.groups.get_all()}
+    known = {g.lower() for u in paw_all.values() for g in u.groups}
     absent = sorted(g for g in managed if g not in known)
     if absent:
         print(f"\nWARNING: {len(absent)} PAW groups named by the rules do not exist in PAW: {', '.join(absent)}")
@@ -121,7 +172,8 @@ def main():
                 ]
             )
     print(f"\nDetails: {out}")
-    paw.logout()
+    if paw:
+        paw.logout()
 
 
 if __name__ == "__main__":

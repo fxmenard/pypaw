@@ -99,3 +99,20 @@ def test_suggest_rules_keeps_specific_groups_and_folds_scopes():
     rules = SyncRules.from_dict({"rules": [pattern]})
     assert rules.paw_groups_for("Sales", "collector_LATAM") == ["ctc_collector"]
     assert SyncRules.from_dict(draft).paw_groups_for("Sales", "collector_EMEA") == ["ctc_collector"]
+
+
+def test_explain_paw_groups_and_snapshot(tmp_path):
+    from pypaw.usersync import explain_paw_groups, explanations_to_rules, load_snapshot, save_snapshot
+
+    tm1_users = [tm1_user(f"e{n}", ["col_EMEA", "Data_FR"]) for n in range(4)]
+    tm1_users += [tm1_user(f"a{n}", ["col_APAC"]) for n in range(3)] + [tm1_user("x", ["Data_FR"])]
+    tm1 = read_tm1({"Sales": tm1_service(tm1_users)}, SyncRules())
+    users = [User(id=u.name, login_id=u.name) for u in tm1_users] + [User(id="z", login_id="z")]
+    members = [u for u in users if u.login_id[0] in "ea"] + [users[-1]]
+    paw = read_paw(fake_paw(users, [Group(id="C", name="ctc_collector")], {"C": members}), SyncRules())
+    save_snapshot(tm1, paw, tmp_path / "snap.json")
+    tm1, paw = load_snapshot(tmp_path / "snap.json")
+    [row] = explain_paw_groups(tm1, paw)
+    assert row.terms == [("Sales", "col_EMEA"), ("Sales", "col_APAC")]  # Data_FR: x is not a collector
+    assert row.missing == {"z"} and row.extra == set() and row.members == 8
+    assert len(explanations_to_rules([row])["rules"]) == 2

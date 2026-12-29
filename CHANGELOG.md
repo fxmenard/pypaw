@@ -18,7 +18,11 @@ All notable changes to this project are documented here. The format follows
   being the reference (the union of the databases read). Rules map TM1 groups to PAW
   groups, many to many, cumulative, optionally per database. An unreadable database is
   reported and nobody is then classed as gone. `suggest_rules` drafts rules from the
-  members groups share. `examples/compare_users.py` (`--all-tm1`, `--suggest`).
+  members groups share, weighing specificity (lift), leaving out groups most users are
+  in and folding scopes into pattern rules; `explain_paw_groups` gives, per PAW group,
+  the few TM1 groups whose union reproduces its members. `save_snapshot` /
+  `load_snapshot` keep what was read. `examples/compare_users.py` (`--all-tm1`,
+  `--suggest`, `--explain`, `--snapshot`).
 - README badges: CI, PyPI version, Python versions; a compatibility table of what was
   run against a live PAW, per login mode; how pypaw relates to TM1py.
 - `OAuthAuthorizationCode(interactive=False)` / `PAWService(..., interactive=False)`:
