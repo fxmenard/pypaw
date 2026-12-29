@@ -1,4 +1,10 @@
-# pypaw
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fxmenard/pypaw/main/docs/images/pypaw-logo-dark.svg">
+    <img alt="pypaw" src="https://raw.githubusercontent.com/fxmenard/pypaw/main/docs/images/pypaw-logo-light.svg" width="420">
+  </picture>
+</h1>
+
 
 [![CI](https://github.com/fxmenard/pypaw/actions/workflows/ci.yml/badge.svg)](https://github.com/fxmenard/pypaw/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/pypaw)](https://pypi.org/project/pypaw/)
