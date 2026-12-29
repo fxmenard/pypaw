@@ -22,3 +22,4 @@ env.sh
 dumps/
 environments.json
 packages/
+user_rules.json
