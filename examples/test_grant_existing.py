@@ -28,7 +28,7 @@ import envconfig
 from connect import connect
 
 from pypaw import PAWRestException
-from pypaw.access import TemporaryAccess, _same, restore_access
+from pypaw.access import TemporaryAccess, _same, ensure_chain, restore_access
 from pypaw.package import resolve_folder_id
 from pypaw.permissions import Principals
 
@@ -48,22 +48,34 @@ def try_list(paw, folder_id):
         return None, f"HTTP {e.status_code}"
 
 
-def try_read_one(paw, children, depth=0):
-    """Read the first asset found, looking down to three levels of subfolders."""
-    asset = next((c for c in children or [] if not c.is_folder), None)
-    if asset is None:
-        if depth < 3:
-            for sub in [c for c in children or [] if c.is_folder]:
-                found, _ = try_list(paw, sub.id)
-                result = try_read_one(paw, found, depth + 1)
-                if result != "no asset found":
-                    return f"{sub.name}/ {result}"
-        return "no asset found"
+def find_asset(paw, folder_id, folder_path, depth=0):
+    """``(chain, asset, refused)`` for the first asset found down to three levels of subfolders,
+    preferring one you cannot read. ``chain`` lists ``(id, path)`` from the folder to the asset."""
+    children, _ = try_list(paw, folder_id)
+    first = None
+    for asset in [c for c in children or [] if not c.is_folder]:
+        refused = not can_read(paw, asset)
+        found = ([(folder_id, folder_path), (asset.id, f"{folder_path}/{asset.name}")], asset, refused)
+        if refused:
+            return found
+        first = first or found
+    if depth < 3:
+        for sub in [c for c in children or [] if c.is_folder]:
+            chain, asset, refused = find_asset(paw, sub.id, f"{folder_path}/{sub.name}", depth + 1)
+            if asset is not None:
+                found = ([(folder_id, folder_path)] + chain, asset, refused)
+                if refused:
+                    return found
+                first = first or found
+    return first or ([], None, False)
+
+
+def can_read(paw, asset):
     try:
         paw.content.get_content(asset.id)
-        return f"read OK ({asset.type})"
-    except PAWRestException as e:
-        return f"read refused ({asset.type}, HTTP {e.status_code})"
+        return True
+    except PAWRestException:
+        return False
 
 
 def children_permissions(paw, children):
@@ -115,17 +127,30 @@ def main():
     children, why = try_list(paw, folder_id)
     before_count = len(children) if children is not None else None
     print(f"  listing: {'refused ' + why if children is None else f'{before_count} children visible'}")
-    print(f"  {try_read_one(paw, children)}")
+    chain, asset, refused_before = find_asset(paw, folder_id, folder)
+    if asset is None:
+        raise SystemExit("  No asset found down to three levels: pick another folder. Nothing changed.")
+    print(f"  asset {chain[-1][1]!r} ({asset.type}): {'read refused' if refused_before else 'read OK'}")
+    originals = {level_id: paw.content.get_permissions(level_id) for level_id, _ in chain}
+    preview = TemporaryAccess(paw, principals, backup, dry_run=True, log=lambda m: None)
+    print("  levels from the folder down to that asset:")
+    for level_id, level_path in chain:
+        own = paw.content.get_permissions(level_id) or {}
+        lacking = not preview.has_full_control(level_id)
+        print(f"    {level_path}: inherits={own.get('inherit')}, you lack Full control={lacking}")
 
-    answer = input(f"\nGrant yourself Full control on {folder!r}, then put it back? Type yes: ")
+    print("\nMay be changed (only those that do not inherit from one granted above):")
+    for _, level_path in chain:
+        print(f"    {level_path}")
+    answer = input("Grant yourself Full control there, then put everything back? Type yes: ")
     if answer.strip().lower() != "yes":
         raise SystemExit("Cancelled, nothing changed.")
 
     print("\n2. with the grant")
     with access:
         try:
-            access.ensure(folder_id, folder)
-            check("grant accepted", True)
+            granted = ensure_chain(access, chain)
+            check("grant accepted", True, f"granted on {granted}")
         except PAWRestException as e:
             check("grant accepted", False, f"HTTP {e.status_code}: {e.message[:200]}")
         else:
@@ -137,11 +162,17 @@ def main():
             during_count = len(children) if children is not None else None
             check("you can list the folder", children is not None, why)
             print(f"  {during_count} children visible (before: {before_count})")
-            print(f"  {try_read_one(paw, children)}")
+            read_during = can_read(paw, asset)
+            check("you can read the asset", read_during)
             during = children_permissions(paw, children)
             print(f"  {len(during)} children; their permissions noted")
         print(f"\n3. putting back (saved in {backup})")
     check("folder permissions identical to before", _same(paw.content.get_permissions(folder_id), original))
+    for level_id, level_path in chain[1:]:
+        same_level = _same(paw.content.get_permissions(level_id), originals[level_id])
+        check(f"{level_path}: permissions identical to before", same_level)
+    read_after = can_read(paw, asset)
+    print(f"  asset after: {'read OK' if read_after else 'read refused'}")
     if "during" in locals():
         after = children_permissions(paw, children)
         check(
@@ -152,16 +183,15 @@ def main():
     print(f"  listing after: {'refused ' + why if listed is None else f'{after_count} children visible'}")
     check("backup file removed (everything put back)", not backup.exists())
 
-    if "during_count" in locals():
-        gained = (during_count or 0) > (before_count or 0)
-        if gained:
-            print(
-                f"\nCONCLUSIVE: the grant opened the folder ({before_count or 0} -> {during_count} visible children)."
-            )
-        elif not during_count:
-            print("\nNOT CONCLUSIVE: no child was visible even with the grant (empty folder, or PAW hides them).")
+    if "read_during" in locals():
+        if refused_before and read_during and not read_after:
+            print("\nCONCLUSIVE: the asset was refused before, readable with the grant, refused again after.")
+        elif refused_before and read_during:
+            print("\nCONCLUSIVE for the grant, but the asset is still readable after: check its permissions.")
+        elif refused_before:
+            print("\nNOT CONCLUSIVE: the asset stayed refused even with the grant.")
         else:
-            print("\nNOT CONCLUSIVE: you already saw as many children before the grant.")
+            print("\nNOT CONCLUSIVE: you could already read the asset before the grant.")
 
     failed = [label for label, ok in results if not ok]
     print(f"\n{len(results) - len(failed)} of {len(results)} checks passed" + (f"; failed: {failed}" if failed else ""))

@@ -78,6 +78,7 @@ can carry out every import:
 ```
 python examples/package_import.py packages/Sales --env QAL --grant-access          # lists what it would grant
 python examples/package_import.py packages/Sales --env QAL --grant-access --apply
+python examples/package_export.py "shared/Sales" --env QAL --grant-access
 ```
 
 With `--grant-access` (library: `pypaw.access.TemporaryAccess`):
@@ -85,8 +86,10 @@ With `--grant-access` (library: `pypaw.access.TemporaryAccess`):
 - the dry run lists the folders and assets where the account lacks Full control;
 - before any change, each one's own permissions and inheritance setting are saved to
   `dumps/access_backup_<time>.json`;
-- the account gets Full control on the nearest existing target folder, then on each
-  existing asset the import changes, top down (an asset that inherits gets the rights it
+- import: the account gets Full control on the nearest existing target folder, then on
+  each existing folder that receives new assets and each existing asset the import
+  changes, top down; export: when an asset cannot be read (403), on each folder from the
+  start folder down to it and on the asset, then the read is tried again (an asset that inherits gets the rights it
   inherited as its own entries, since adding an entry cuts inheritance);
 - at the end, even after an error, the saved permissions are written back, newest first,
   and read back to check they are identical. Permissions the import itself sets on those
@@ -104,11 +107,15 @@ Status:
   `examples/test_self_grant.py`.
 - **[Observed]** Through the API, on an existing folder where the administrator had no Full
   control: the grant is accepted and the exact permissions are put back.
-- **[Observed]** Listing a folder is not refused to an administrator without rights: PAW
-  answers, so a refused listing is not a sign of a closed folder.
-- **[Untested]** Through the API, that the grant makes the folder's content visible and
-  readable (shown so far in the PAW UI only). `examples/test_grant_existing.py` compares
-  the children visible before, during and after the grant, and tries to read an asset.
+- **[Observed]** An administrator without rights can list a closed folder and its
+  subfolders, but reading an asset there is refused (HTTP 403). Reading, not listing,
+  tells whether access is missing. Exports list every asset refused this way in the
+  manifest's `errors`.
+- **[IBM]** Full control on a folder does not reach a subfolder or an asset that
+  cuts inheritance: each such level needs its own grant, which `--grant-access` does.
+- **[Untested]** Through the API, that the grants along the chain make the asset readable.
+  `examples/test_grant_existing.py` checks it: it finds an asset you cannot read, grants
+  each level down to it, reads it, puts everything back and compares.
 
 ## What pypaw does with permissions
 

@@ -132,6 +132,7 @@ def export_package(
     directory: "str | Path",
     progress: Optional[Callable[[int, str], None]] = None,
     permissions: bool = False,
+    access: Any = None,
 ) -> ExportResult:
     """Write every folder and asset under ``folder`` to ``directory`` (created if needed).
 
@@ -139,8 +140,13 @@ def export_package(
     ``permissions``, explicit permissions are saved too, by user login and group name
     (ids differ between PAWs); the start folder keeps its effective permissions, since
     they usually come from above it.
+
+    ``access``: a :class:`pypaw.access.TemporaryAccess`. When an asset cannot be read (403),
+    Full control is taken along its folders, from the start folder down, and the read is
+    tried again; everything is put back when ``access`` exits.
     """
     directory = Path(directory)
+    folder_ids: Dict[str, str] = {}
     (directory / "assets").mkdir(parents=True, exist_ok=True)
     result = ExportResult(directory)
     taken: set = set()
@@ -170,9 +176,25 @@ def export_package(
             keep_permissions(rel, asset.id)
         if asset.is_folder:
             result.folders.append(rel)
+            folder_ids[rel] = asset.id
             continue
         try:
-            content = read_content(paw, asset, path)
+            try:
+                content = read_content(paw, asset, path)
+            except PAWRestException as e:
+                if access is None or e.status_code != 403:
+                    raise
+                from pypaw.access import ensure_chain  # local: access imports package
+
+                parts = rel.split("/")
+                if "" not in folder_ids:
+                    folder_ids[""] = resolve_folder_id(paw, folder) or ""
+                chain = [(folder_ids[""], folder.strip("/"))] if folder_ids[""] else []
+                chain += [
+                    (folder_ids[p], p) for p in ("/".join(parts[:i]) for i in range(1, len(parts))) if p in folder_ids
+                ]
+                ensure_chain(access, chain + [(asset.id, rel)])
+                content = read_content(paw, asset, path)
         except PAWRestException as e:
             result.errors.append({"path": rel, "type": asset.type, "http_status": e.status_code})
             continue

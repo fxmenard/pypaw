@@ -195,9 +195,21 @@ def restore_access(paw, backup_file: "str | Path", log: Callable[[str], None] = 
     return failed
 
 
+def ensure_chain(access: TemporaryAccess, chain: List[tuple]) -> List[str]:
+    """Full control along ``chain``, a list of ``(asset_id, path)`` from the top folder down to
+    an asset. A level that inherits from one already granted needs nothing; a level that
+    cuts inheritance is granted too. Returns the paths granted."""
+    granted = []
+    for asset_id, path in chain:
+        if access.ensure(asset_id, path):
+            granted.append(path or asset_id)
+    return granted
+
+
 def ensure_access_for_plan(access: TemporaryAccess, paw, target: str, actions: List[Any]) -> Optional[str]:
     """Grant access where an import plan needs it: the nearest existing target folder, then
-    every existing asset the plan changes, top down. Returns an error message or None."""
+    every existing folder that receives new assets and every existing asset the plan changes,
+    top down. Returns an error message or None."""
     from pypaw.package import resolve_folder_id  # local: package imports permissions too
 
     folder = target.strip("/")
@@ -210,10 +222,18 @@ def ensure_access_for_plan(access: TemporaryAccess, paw, target: str, actions: L
             access.ensure(folder_id, folder)
             break
         folder = folder.rpartition("/")[0]
-    existing = sorted(
-        {(a.path, a.target_id) for a in actions if a.target_id and a.kind in ("update", "permissions")},
-        key=lambda pair: pair[0].count("/"),
-    )
+    existing = {(a.path, a.target_id) for a in actions if a.target_id and a.kind in ("update", "permissions")}
+    # folders that already exist and receive new assets: they may cut inheritance too
+    parents = {a.path.rpartition("/")[0] for a in actions if a.kind in ("create", "create-folder")}
+    for parent in parents:
+        if parent and parent.strip("/") != folder:
+            try:
+                parent_id = resolve_folder_id(paw, parent)
+            except PAWRestException:
+                parent_id = None
+            if parent_id:
+                existing.add((parent, parent_id))
+    existing = sorted(existing, key=lambda pair: pair[0].count("/"))
     for path, asset_id in existing:
         try:
             access.ensure(asset_id, path)

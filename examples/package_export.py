@@ -12,13 +12,15 @@ by git because it holds your company's content.
 
 import argparse
 import re
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import envconfig
 from connect import connect
 
+from pypaw.access import TemporaryAccess
 from pypaw.package import export_package
+from pypaw.permissions import Principals
 
 
 def main():
@@ -28,6 +30,11 @@ def main():
     parser.add_argument("--config", default="environments.json")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--permissions", action="store_true", help="also save explicit permissions, by name")
+    parser.add_argument(
+        "--grant-access",
+        action="store_true",
+        help="PAW administrators: take Full control where an asset cannot be read, then put the permissions back",
+    )
     args = parser.parse_args()
 
     if args.env:
@@ -41,7 +48,16 @@ def main():
         if i % 25 == 0:
             print(f"    {i} items ... {rel[:80]}")
 
-    result = export_package(paw, args.folder, out, progress, permissions=args.permissions)
+    if args.grant_access:
+        if type(paw.rest.auth).__name__ != "SessionLogin":
+            raise SystemExit("--grant-access needs a session login (set PAW_USER).")
+        access_file = Path("dumps") / f"access_backup_{datetime.now():%Y%m%d_%H%M%S}.json"
+        with TemporaryAccess(paw, Principals.load(paw), access_file) as access:
+            result = export_package(paw, args.folder, out, progress, permissions=args.permissions, access=access)
+        if access_file.exists():
+            print(f"Some permissions were not put back: package_import.py --env ENV --restore-access {access_file}")
+    else:
+        result = export_package(paw, args.folder, out, progress, permissions=args.permissions)
     paw.logout()
     print(f"\nExported {len(result.assets)} assets and {len(result.folders)} folders to {out}")
     if result.unknown_principals:

@@ -88,3 +88,17 @@ def test_dry_run_writes_nothing(tmp_path):
     access = TemporaryAccess(Paw(content), principals(), tmp_path / "b.json", dry_run=True, log=lambda m: None)
     assert access.ensure("f", "shared/F")
     assert content.writes == [] and not (tmp_path / "b.json").exists()
+
+
+def test_ensure_chain_grants_each_level_that_cuts_inheritance(tmp_path):
+    from pypaw.access import ensure_chain
+
+    closed = {"inherit": False, "permissions": [{"group": GROUP, "permissions": ["list"]}]}
+    content = Content(
+        {k: json.loads(json.dumps(closed)) for k in ("top", "sub", "book")},
+        {k: json.loads(json.dumps(closed)) for k in ("top", "sub", "book")},
+    )
+    with TemporaryAccess(Paw(content), principals(), tmp_path / "b.json", log=lambda m: None) as access:
+        granted = ensure_chain(access, [("top", "shared/T"), ("sub", "shared/T/S"), ("book", "shared/T/S/B")])
+        assert granted == ["shared/T", "shared/T/S", "shared/T/S/B"]
+    assert all(content.docs[k] == closed for k in ("top", "sub", "book"))
