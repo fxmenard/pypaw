@@ -123,7 +123,9 @@ Status:
   name afterwards.
 - **[Observed]** `package_import.py --grant-access` into a folder closed to the account:
   30 changes written, 0 failed, the folder's permissions put back, nothing left in the
-  account's name afterwards.
+  account's name afterwards. Whether the permissions written on the new assets held is
+  under review: the read-back of that version also accepted a principal listed with no
+  rights.
 
 ## What pypaw does with permissions
 
