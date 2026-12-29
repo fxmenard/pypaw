@@ -48,15 +48,22 @@ def try_list(paw, folder_id):
         return None, f"HTTP {e.status_code}"
 
 
-def try_read_one(paw, children):
+def try_read_one(paw, children, depth=0):
+    """Read the first asset found, looking down to three levels of subfolders."""
     asset = next((c for c in children or [] if not c.is_folder), None)
     if asset is None:
-        return "no asset directly in the folder"
+        if depth < 3:
+            for sub in [c for c in children or [] if c.is_folder]:
+                found, _ = try_list(paw, sub.id)
+                result = try_read_one(paw, found, depth + 1)
+                if result != "no asset found":
+                    return f"{sub.name}/ {result}"
+        return "no asset found"
     try:
         paw.content.get_content(asset.id)
-        return "read OK"
+        return f"read OK ({asset.type})"
     except PAWRestException as e:
-        return f"read refused (HTTP {e.status_code})"
+        return f"read refused ({asset.type}, HTTP {e.status_code})"
 
 
 def children_permissions(paw, children):
