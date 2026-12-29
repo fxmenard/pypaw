@@ -222,7 +222,8 @@ def ensure_access_for_plan(access: TemporaryAccess, paw, target: str, actions: L
             access.ensure(folder_id, folder)
             break
         folder = folder.rpartition("/")[0]
-    existing = {(a.path, a.target_id) for a in actions if a.target_id and a.kind in ("update", "permissions")}
+    kinds = ("update", "permissions", "delete")
+    existing = {(a.path, a.target_id) for a in actions if a.target_id and a.kind in kinds}
     # folders that already exist and receive new assets: they may cut inheritance too
     parents = {a.path.rpartition("/")[0] for a in actions if a.kind in ("create", "create-folder")}
     for parent in parents:

@@ -14,6 +14,14 @@ All notable changes to this project are documented here. The format follows
   just after it was written. The README explains how to keep it private on Windows.
 
 ### Added
+- `package_import.py --delete-missing` (library: `plan_import(delete_missing=True)`):
+  folders and assets under the target that the package does not have are deleted.
+  Off by default. The plan lists each one; a separate confirmation names the count;
+  `--max-deletes` (20) caps it; content and permissions are backed up first and an
+  asset that cannot be backed up is not deleted; deletions run last, only if every
+  other change succeeded; refused when the package lists unreadable assets.
+  `--restore-deleted DIR` recreates them, with new ids (favourites and links to the
+  old ids do not follow).
 - `pypaw.access.TemporaryAccess` and `package_import.py --grant-access`: a PAW
   administrator (such as a migration service account with no group) takes Full control
   where it lacks it, and the exact permissions and inheritance are put back afterwards,

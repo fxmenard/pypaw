@@ -350,6 +350,7 @@ def plan_import(
     principals: Optional[Principals] = None,
     permission_mode: str = "align",
     users: bool = True,
+    delete_missing: bool = False,
 ) -> List[Action]:
     """What importing the package into ``target_folder`` would do. Reads only.
 
@@ -373,6 +374,10 @@ def plan_import(
       package's).
 
     ``users=False`` keeps only the rights given to groups.
+
+    ``delete_missing``: folders and assets under ``target_folder`` that the package does
+    not have are planned as ``delete`` actions, deepest first, instead of being kept.
+    Refused when the package lists assets it could not read: they would look missing.
     """
     if permission_mode not in ("align", "new", "merge", "replace"):
         raise ValueError(f"permission_mode must be align, new, merge or replace, not {permission_mode!r}")
@@ -450,9 +455,22 @@ def plan_import(
             actions.append(
                 Action("permissions", path, "permissions", "", target_id, note=note, permissions=body, missing=missing)
             )
-    # assets of the target that the package does not have: kept, but say so where their folder changes
     in_package = {f"{root}/{rel}".lower() for rel in manifest["folders"]}
     in_package |= {f"{root}/{e['path']}".lower() for e in manifest["assets"]}
+    if delete_missing:
+        if manifest.get("errors"):
+            raise ValueError(
+                f"the package lists {len(manifest['errors'])} assets it could not read: they would look missing "
+                "and be deleted. Export again (with --grant-access if needed) before deleting."
+            )
+        if locate.find(root) is not None or "/" not in root:
+            extra = [(path, asset) for path, asset in walk(paw, root) if path.lower() not in in_package]
+            # a folder missing from the package goes with everything under it; deepest first
+            for path, asset in sorted(extra, key=lambda pair: -pair[0].count("/")):
+                note = "not in the package: deleted (content and permissions backed up first)"
+                actions.append(Action("delete", path, asset.type or "", target_id=asset.id, note=note))
+        return actions
+    # assets of the target that the package does not have: kept, but say so where their folder changes
     for folder_path, folder in changed_folders:
         if not folder.is_folder:
             continue
@@ -515,9 +533,25 @@ def apply_import(
         raise ValueError("backup_dir is required to update existing assets")
     failed: List[Action] = []
     locate = _Locator(paw)
+    deletes = [a for a in actions if a.kind == "delete"]
+    if deletes and backup_dir is None:
+        raise ValueError("backup_dir is required to delete assets")
+    actions = [a for a in actions if a.kind != "delete"] + deletes  # deletions always last
     for i, action in enumerate(actions, start=1):
         if progress:
             progress(i, action)
+        if action.kind == "delete":
+            if failed:
+                action.note = "not deleted: other changes failed"
+                failed.append(action)
+                continue
+            try:
+                _backup_before_delete(paw, action, Path(backup_dir))
+                paw.content.delete(action.target_id)
+            except (PAWRestException, OSError) as e:
+                action.note = f"not deleted: {getattr(e, 'message', str(e))[:200]}"
+                failed.append(action)
+            continue
         parent, _, name = action.path.rpartition("/")
         try:
             if action.kind == "create-folder":
@@ -559,6 +593,54 @@ def apply_import(
         except PAWRestException as e:
             action.note = f"HTTP {e.status_code}: {e.message[:200]}"
             failed.append(action)
+    return failed
+
+
+def _backup_before_delete(paw, action: Action, backup_dir: Path) -> None:
+    """Save what is needed to recreate an asset; raises (and nothing is deleted) if it cannot."""
+    record: Dict[str, Any] = {"path": action.path, "type": action.type, "id": action.target_id}
+    if action.type.lower() != "folder":
+        asset = paw.content.get(action.target_id)
+        record["custom_properties"] = asset.raw.get("custom_properties")
+        record["content"] = clean_content(paw.content.get_content(action.target_id))
+    record["permissions"] = paw.content.get_permissions(action.target_id)
+    folder = backup_dir / "deleted"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", action.target_id) + ".json"
+    (folder / name).write_text(json.dumps(record, indent=1, ensure_ascii=False), encoding="utf-8")
+
+
+def restore_deleted(paw, backup_dir: "str | Path") -> List[str]:
+    """Recreate the folders and assets an import deleted, with their permissions.
+
+    PAW gives them new ids: favourites, links and anything that pointed at the old ids
+    do not follow. Returns the paths that failed.
+    """
+    records = [json.loads(f.read_text(encoding="utf-8")) for f in (Path(backup_dir) / "deleted").glob("*.json")]
+    failed = []
+    locate = _Locator(paw)
+    for record in sorted(records, key=lambda r: r["path"].count("/")):  # parents first
+        parent, _, name = record["path"].rpartition("/")
+        try:
+            if locate.find(record["path"]) is not None:
+                continue  # already there
+            if record["type"].lower() == "folder":
+                created = paw.content.create_folder(name, parent, parent_id=locate.parent_id(record["path"]))
+            else:
+                extra = {"custom_properties": record["custom_properties"]} if record.get("custom_properties") else {}
+                created = paw.content.create(
+                    name, record["type"], parent, record["content"], parent_id=locate.parent_id(record["path"]), **extra
+                )
+            locate.added(record["path"], created)
+            permissions = record.get("permissions") or {}
+            body = {
+                "permissions": [e for e in permissions.get("permissions", []) if e.get("permissions")],
+                "inherit": bool(permissions.get("inherit", True)),
+            }
+            if created is not None and created.id and (body["permissions"] or not body["inherit"]):
+                paw.content.set_permissions(created.id, body)
+        except PAWRestException:
+            failed.append(record["path"])
     return failed
 
 

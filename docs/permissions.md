@@ -121,7 +121,9 @@ Status:
 - **[Observed]** `package_export.py --grant-access` on such a folder: every asset read
   (17 assets, 6 folders), 4 folders opened and put back, nothing left in the account's
   name afterwards.
-- **[Untested]** `package_import.py --grant-access` into a closed folder.
+- **[Observed]** `package_import.py --grant-access` into a folder closed to the account:
+  30 changes written, 0 failed, the folder's permissions put back, nothing left in the
+  account's name afterwards.
 
 ## What pypaw does with permissions
 

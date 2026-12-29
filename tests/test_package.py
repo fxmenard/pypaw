@@ -62,6 +62,13 @@ class FakeContent:
     def set_permissions(self, asset_id, permissions):
         self.calls.append(("permissions", asset_id.removeprefix("id:"), permissions))
 
+    def get(self, asset_id):
+        return self._asset(asset_id.removeprefix("id:"))
+
+    def delete(self, asset_id):
+        self.calls.append(("delete", asset_id.removeprefix("id:")))
+        del self.items[asset_id.removeprefix("id:")]
+
     def update(self, asset_id, asset_type, content=None, **extra):
         self.calls.append(("update", asset_id, content, extra))
 
@@ -363,3 +370,53 @@ def test_partly_missing_principals_keep_the_source_inheritance_cut(tmp_path):
     root = next(a for a in actions if a.kind == "permissions" and a.path == "shared/Sales DEV")
     assert root.permissions == {"permissions": [{"group": "T-1", "permissions": ["list", "open"]}], "inherit": False}
     assert root.missing == ["group:Audit"] and "1 missing" in root.note
+
+
+READABLE = {k: v for k, v in SOURCE.items() if not v.get("locked")}
+
+
+def test_delete_missing_backs_up_deletes_last_and_restores(tmp_path):
+    from pypaw.package import restore_deleted
+
+    export_package(FakePAW(READABLE), "shared/Sales", tmp_path / "pkg")
+    items = {
+        **READABLE,
+        "shared/Sales/Old": {"type": "dashboard", "content": {"x": 1}},
+        "shared/Sales/Gone": {"type": "folder"},
+        "shared/Sales/Gone/Inside": {"type": "dashboard", "content": {"y": 2}},
+    }
+    target = FakePAW(items)
+    kept = plan_import(target, tmp_path / "pkg", "shared/Sales")
+    assert not any(a.kind == "delete" for a in kept)  # off by default
+    actions = plan_import(target, tmp_path / "pkg", "shared/Sales", delete_missing=True)
+    deletes = [a.path for a in actions if a.kind == "delete"]
+    assert deletes.index("shared/Sales/Gone/Inside") < deletes.index("shared/Sales/Gone")
+    assert set(deletes) == {"shared/Sales/Old", "shared/Sales/Gone", "shared/Sales/Gone/Inside"}
+    with pytest.raises(ValueError):
+        apply_import(target, tmp_path / "pkg", actions)  # no backup, no deletion
+    assert apply_import(target, tmp_path / "pkg", actions, backup_dir=tmp_path / "bk") == []
+    assert [c[0] for c in target.content.calls][-3:] == ["delete"] * 3
+    assert "shared/Sales/Old" not in target.content.items
+    assert restore_deleted(target, tmp_path / "bk") == []
+    assert target.content.items["shared/Sales/Gone/Inside"]["content"] == {"y": 2}
+
+
+def test_delete_missing_is_refused_when_the_export_had_unreadable_assets(tmp_path):
+    items = {**READABLE, "shared/Sales/Plan": {**SOURCE["shared/Sales/Plan"], "locked": True}}
+    export_package(FakePAW(items), "shared/Sales", tmp_path)
+    with pytest.raises(ValueError, match="could not read"):
+        plan_import(FakePAW(READABLE), tmp_path, "shared/Sales", delete_missing=True)
+
+
+def test_nothing_is_deleted_when_another_change_failed(tmp_path):
+    export_package(FakePAW(READABLE), "shared/Sales", tmp_path / "pkg")
+    target = FakePAW({**READABLE, "shared/Sales/Old": {"type": "dashboard", "content": {}}})
+    actions = plan_import(target, tmp_path / "pkg", "shared/Sales", delete_missing=True)
+
+    def broken(*args, **kwargs):
+        raise PAWRestException("boom", 500)
+
+    target.content.update = broken
+    failed = apply_import(target, tmp_path / "pkg", actions, backup_dir=tmp_path / "bk")
+    assert any(a.kind == "delete" and "other changes failed" in a.note for a in failed)
+    assert "shared/Sales/Old" in target.content.items
