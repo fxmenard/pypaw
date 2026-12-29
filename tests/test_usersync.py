@@ -1,43 +1,56 @@
 from types import SimpleNamespace
 
 from pypaw.objects import Group, User
-from pypaw.usersync import SyncRules, compare, read_paw, read_tm1
+from pypaw.usersync import SyncRules, compare, read_paw, read_tm1, suggest_rules, suggestions_to_rules
 
 
-def tm1_service(base_url, users):
-    security = SimpleNamespace(get_all_users=lambda: users)
-    return SimpleNamespace(security=security, _tm1_rest=SimpleNamespace(_base_url=base_url))
+def tm1_service(users):
+    return SimpleNamespace(security=SimpleNamespace(get_all_users=lambda: users))
 
 
 def tm1_user(name, groups, enabled=True):
     return SimpleNamespace(name=name, groups=groups, enabled=enabled)
 
 
+def broken():
+    raise ConnectionError("database stopped")
+
+
 RULES = SyncRules.from_dict(
     {
-        "groups": {"Planners": "Planning - Edit"},
-        "group_patterns": [{"tm1": "^(.*)_Read$", "paw": r"\1 - View"}],
         "ignore_users": ["svc_tm1"],
+        "rules": [
+            {"tm1": "Planners", "paw": "Planning - Edit"},
+            {"tm1": "Readers", "instance": "Sales", "paw": "Sales - View"},
+            {"tm1": "Readers", "instance": "Plan", "paw": "Sales - View"},
+            {"tm1_pattern": "^(.*)_Read$", "paw": r"\1 - View"},
+        ],
     }
 )
 
 
-def test_rules_map_groups_and_logins():
+def fake_paw(users, groups, members):
+    return SimpleNamespace(
+        users=SimpleNamespace(get_all=lambda: users),
+        groups=SimpleNamespace(get_all=lambda: groups, get_users=lambda gid: members.get(gid, [])),
+    )
+
+
+def test_rules_are_cumulative_and_can_target_a_database():
     assert RULES.login("CORP\\JDoe") == "jdoe" and RULES.login("jdoe@corp.com") == "jdoe"
-    assert RULES.paw_groups_for("planners") == ["Planning - Edit"]
-    assert RULES.paw_groups_for("Sales_Read") == ["Sales - View"]
-    assert RULES.paw_groups_for("ADMIN") == [] and RULES.paw_groups_for("Other") == []
+    assert RULES.paw_groups_for("Any", "planners") == ["Planning - Edit"]
+    assert RULES.paw_groups_for("Sales", "Readers") == ["Sales - View"]
+    assert RULES.paw_groups_for("Finance", "Readers") == []
+    assert RULES.paw_groups_for("X", "Sales_Read") == ["Sales - View"]
+    assert RULES.paw_groups_for("X", "ADMIN") == []
 
 
 def test_compare_reports_both_sides_and_managed_groups_only():
     tm1 = read_tm1(
-        [
-            tm1_service("https://paw/api/v1/tm1/Sales/api/v1", [tm1_user("CORP\\jdoe", ["Sales_Read", "ADMIN"])]),
-            tm1_service(
-                "https://paw/api/v1/tm1/Plan/api/v1",
-                [tm1_user("jdoe", ["Planners"]), tm1_user("new", []), tm1_user("gone", [], enabled=False)],
-            ),
-        ],
+        {
+            "Sales": tm1_service([tm1_user("CORP\\jdoe", ["Readers", "ADMIN"])]),
+            "Plan": tm1_service([tm1_user("jdoe", ["Planners"]), tm1_user("new", []), tm1_user("gone", [], False)]),
+        },
         RULES,
     )
     users = [
@@ -45,23 +58,32 @@ def test_compare_reports_both_sides_and_managed_groups_only():
         User(id="2", login_id="left", state="active"),
         User(id="3", login_id="svc_tm1"),
     ]
-    members = {"G1": [users[0]], "G2": [users[0]], "G3": [users[0]]}
-    paw = SimpleNamespace(
-        users=SimpleNamespace(get_all=lambda: users),
-        groups=SimpleNamespace(
-            get_all=lambda: [
-                Group(id="G1", name="Planning - Edit"),
-                Group(id="G2", name="Finance - View"),
-                Group(id="G3", name="Unmanaged"),
-            ],
-            get_users=lambda gid: members[gid],
-        ),
-    )
+    groups = [Group(id="G1", name="Planning - Edit"), Group(id="G2", name="Other"), Group(id="G3", name="Sales - View")]
+    paw = fake_paw(users, groups, {"G1": [users[0]], "G2": [users[0]]})
     rows = {r.login: r for r in compare(tm1, read_paw(paw, RULES), RULES)}
     assert set(rows) == {"jdoe", "new", "left"}
     assert rows["jdoe"].status == "groups differ"
     assert rows["jdoe"].instances == ["Plan", "Sales"]
-    assert rows["jdoe"].missing_groups == ["Sales - View"]
-    assert rows["jdoe"].extra_groups == []  # Finance - View and Unmanaged are not managed
+    assert rows["jdoe"].missing_groups == ["Sales - View"] and rows["jdoe"].extra_groups == []
     assert rows["new"].status == "only in TM1"
     assert rows["left"].status == "only in PAW" and rows["left"].paw_state == "active"
+
+
+def test_an_unreadable_database_makes_departures_unverified():
+    tm1 = read_tm1({"Plan": tm1_service([tm1_user("jdoe", [])]), "Down": broken}, RULES)
+    assert tm1.read == ["Plan"] and "database stopped" in tm1.failed["Down"]
+    paw = fake_paw([User(id="2", login_id="left")], [], {})
+    [row] = [r for r in compare(tm1, read_paw(paw, RULES), RULES) if r.login == "left"]
+    assert row.status == "only in PAW (unverified)"
+
+
+def test_suggest_rules_from_shared_members():
+    tm1 = read_tm1({"Sales": tm1_service([tm1_user(u, ["SLS_RO"]) for u in ("a", "b", "c")])}, SyncRules())
+    users = [User(id=u, login_id=u) for u in ("a", "b", "c", "d")]
+    paw = fake_paw(
+        users, [Group(id="G", name="Sales - View"), Group(id="H", name="Misc")], {"G": users[:3], "H": users[3:]}
+    )
+    [s] = suggest_rules(tm1, read_paw(paw, SyncRules()))
+    assert (s.instance, s.tm1_group, s.paw_group, s.score) == ("Sales", "SLS_RO", "Sales - View", 1.0)
+    drafted = SyncRules.from_dict(suggestions_to_rules([s]))
+    assert drafted.paw_groups_for("Sales", "SLS_RO") == ["Sales - View"]

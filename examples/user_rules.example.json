@@ -1,12 +1,11 @@
 {
   "strip_domain": true,
   "ignore_users": ["admin", "svc_automation"],
-  "groups": {
-    "Planners": "Planning - Edit",
-    "Controllers": ["Finance - Edit", "Finance - View"]
-  },
-  "group_patterns": [
-    {"tm1": "^(.*)_Read$", "paw": "\\1 - View"},
-    {"tm1": "^(.*)_Write$", "paw": "\\1 - Edit"}
+  "rules": [
+    {"tm1": "Planners", "paw": "Planning - Edit"},
+    {"tm1": "Controllers", "paw": ["Finance - Edit", "Finance - View"]},
+    {"tm1": "Readers", "instance": "Sales", "paw": "Sales - View"},
+    {"tm1": "SLS_RO", "instance": "SalesEurope", "paw": "Sales - View"},
+    {"tm1_pattern": "^(.*)_Write$", "paw": "\\1 - Edit"}
   ]
 }

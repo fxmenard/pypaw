@@ -14,9 +14,11 @@ All notable changes to this project are documented here. The format follows
   just after it was written. The README explains how to keep it private on Windows.
 
 ### Added
-- `pypaw.usersync` (read only): compare PAW users and groups with one or more TM1
-  databases, TM1 being the reference, through rules mapping TM1 groups to PAW groups
-  (exact names or patterns). `examples/compare_users.py` writes the differences to CSV.
+- `pypaw.usersync` (read only): compare PAW users and groups with TM1 databases, TM1
+  being the reference (the union of the databases read). Rules map TM1 groups to PAW
+  groups, many to many, cumulative, optionally per database. An unreadable database is
+  reported and nobody is then classed as gone. `suggest_rules` drafts rules from the
+  members groups share. `examples/compare_users.py` (`--all-tm1`, `--suggest`).
 - README badges: CI, PyPI version, Python versions; a compatibility table of what was
   run against a live PAW, per login mode; how pypaw relates to TM1py.
 - `OAuthAuthorizationCode(interactive=False)` / `PAWService(..., interactive=False)`:
