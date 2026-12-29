@@ -106,10 +106,9 @@ def main():
     check("you lack Full control", True)
     original = paw.content.get_permissions(folder_id)
     children, why = try_list(paw, folder_id)
-    print(f"  listing: {'allowed' if children is not None else 'refused ' + why}")
-    if children is not None:
-        print(f"  {try_read_one(paw, children)}")
-        print("  NOTE: you can already list this folder, so the test proves less than hoped.")
+    before_count = len(children) if children is not None else None
+    print(f"  listing: {'refused ' + why if children is None else f'{before_count} children visible'}")
+    print(f"  {try_read_one(paw, children)}")
 
     answer = input(f"\nGrant yourself Full control on {folder!r}, then put it back? Type yes: ")
     if answer.strip().lower() != "yes":
@@ -123,8 +122,14 @@ def main():
         except PAWRestException as e:
             check("grant accepted", False, f"HTTP {e.status_code}: {e.message[:200]}")
         else:
-            children, why = try_list(paw, folder_id)
+            for attempt in range(3):  # in case PAW caches what the user may see
+                children, why = try_list(paw, folder_id)
+                if children or attempt == 2:
+                    break
+                time.sleep(5)
+            during_count = len(children) if children is not None else None
             check("you can list the folder", children is not None, why)
+            print(f"  {during_count} children visible (before: {before_count})")
             print(f"  {try_read_one(paw, children)}")
             during = children_permissions(paw, children)
             print(f"  {len(during)} children; their permissions noted")
@@ -136,8 +141,20 @@ def main():
             "children kept their permissions", json.dumps(after, sort_keys=True) == json.dumps(during, sort_keys=True)
         )
     listed, why = try_list(paw, folder_id)
-    print(f"  listing after: {'allowed' if listed is not None else 'refused ' + why}")
+    after_count = len(listed) if listed is not None else None
+    print(f"  listing after: {'refused ' + why if listed is None else f'{after_count} children visible'}")
     check("backup file removed (everything put back)", not backup.exists())
+
+    if "during_count" in locals():
+        gained = (during_count or 0) > (before_count or 0)
+        if gained:
+            print(
+                f"\nCONCLUSIVE: the grant opened the folder ({before_count or 0} -> {during_count} visible children)."
+            )
+        elif not during_count:
+            print("\nNOT CONCLUSIVE: no child was visible even with the grant (empty folder, or PAW hides them).")
+        else:
+            print("\nNOT CONCLUSIVE: you already saw as many children before the grant.")
 
     failed = [label for label, ok in results if not ok]
     print(f"\n{len(results) - len(failed)} of {len(results)} checks passed" + (f"; failed: {failed}" if failed else ""))

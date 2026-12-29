@@ -102,9 +102,13 @@ Status:
   back the exact permissions and restoring inheritance work, and children with their own
   permissions are left untouched (`recursive=false`). Checked with
   `examples/test_self_grant.py`.
-- **[Untested]** Through the API, on a folder the administrator could not open before.
-  `examples/test_grant_existing.py` checks it on an existing folder, read only apart from
-  the grant it puts back.
+- **[Observed]** Through the API, on an existing folder where the administrator had no Full
+  control: the grant is accepted and the exact permissions are put back.
+- **[Observed]** Listing a folder is not refused to an administrator without rights: PAW
+  answers, so a refused listing is not a sign of a closed folder.
+- **[Untested]** Through the API, that the grant makes the folder's content visible and
+  readable (shown so far in the PAW UI only). `examples/test_grant_existing.py` compares
+  the children visible before, during and after the grant, and tries to read an asset.
 
 ## What pypaw does with permissions
 
