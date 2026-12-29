@@ -27,6 +27,12 @@ far more often than other users (lift). PAW groups most users are in, and TM1 gr
 too small to judge, are listed apart; "patterns" proposes one rule for TM1 groups that
 differ only by a scope (X_EMEA, X_APAC -> ^X_.*$). Review it, then use it as --rules.
 
+--families folds TM1 groups that share a prefix (a role: FPA_Report_EMEA, FPA_Report_APAC
+-> FPA_Report_) into one pattern rule towards a global PAW group: an existing one whose
+members match (reuse), otherwise a new name to choose (marked "new"). One-word upper-case
+prefixes (GEO_, BRAND_) usually name a data scope and are listed apart. It writes
+dumps/user_rules_families_<env>.json.
+
 --explain starts from the PAW groups instead: for each, the few TM1 groups whose union
 best reproduces its members, with the share covered, the members left unexplained and
 the extra people those TM1 groups would add. It writes dumps/paw_groups_explained_<env>.csv
@@ -50,9 +56,11 @@ from pypaw.usersync import (
     compare,
     explain_paw_groups,
     explanations_to_rules,
+    families_to_rules,
     load_snapshot,
     read_paw,
     read_tm1,
+    role_families,
     save_snapshot,
     suggest_rules,
     suggestions_to_rules,
@@ -68,13 +76,16 @@ def main():
     parser.add_argument("--rules", type=Path, help="JSON mapping of TM1 groups to PAW groups")
     parser.add_argument("--suggest", action="store_true", help="draft rules from members shared by groups")
     parser.add_argument("--explain", action="store_true", help="per PAW group, the TM1 groups that reproduce it")
+    parser.add_argument(
+        "--families", action="store_true", help="fold TM1 groups into roles and draft global PAW groups"
+    )
     parser.add_argument("--min-score", type=float, default=0.8, help="for --suggest (default 0.8)")
     parser.add_argument("--min-lift", type=float, default=2.0, help="for --suggest (default 2)")
     parser.add_argument("--env", help="environment named in environments.json (sets PAW_HOST)")
     parser.add_argument("--config", type=Path, default=Path("environments.json"))
     args = parser.parse_args()
-    if not (args.rules or args.suggest or args.explain):
-        parser.error("give --rules, or --explain / --suggest to draft them")
+    if not (args.rules or args.suggest or args.explain or args.families):
+        parser.error("give --rules, or --families / --explain / --suggest to draft them")
     if args.env:
         envconfig.use(envconfig.load(args.config), args.env)
 
@@ -118,6 +129,23 @@ def main():
         for r in sorted(rows, key=lambda r: -r.members):
             print(f"{r.members:8} {r.coverage:8.0%} {len(r.extra):6} {len(r.terms):6}  {r.paw_group}")
         print(f"\nDetails: {out}\nRules: {draft}")
+
+    if args.families:
+        families, alone = role_families(tm1_side, paw_all)
+        draft = families_to_rules(families)
+        out = Path("dumps") / f"user_rules_families_{env}.json"
+        out.write_text(json.dumps(draft, indent=1, ensure_ascii=False), encoding="utf-8")
+        print(f"\n{len(families)} families of TM1 groups, {len(alone)} groups in none")
+        print(f"{'groups':>6} {'users':>6}  {'kind':10} {'prefix':30} PAW group")
+        for f in families:
+            if f.scope_only:
+                kind, target = "scope?", ""
+            elif f.best_paw_group and f.best_overlap >= 0.7:
+                kind, target = "reuse", f"{f.best_paw_group} ({f.best_overlap:.0%})"
+            else:
+                kind, target = "new", f.suggested_name
+            print(f"{len(f.groups):6} {len(f.members):6}  {kind:10} {f.prefix:30} {target}")
+        print(f"\nDraft: {out}  (rename the new groups, drop what is not a role)")
 
     if args.suggest:
         found = suggest_rules(tm1_side, paw_all, min_score=args.min_score, min_lift=args.min_lift)

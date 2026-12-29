@@ -116,3 +116,26 @@ def test_explain_paw_groups_and_snapshot(tmp_path):
     assert row.terms == [("Sales", "col_EMEA"), ("Sales", "col_APAC")]  # Data_FR: x is not a collector
     assert row.missing == {"z"} and row.extra == set() and row.members == 8
     assert len(explanations_to_rules([row])["rules"]) == 2
+
+
+def test_role_families_fold_scopes_and_propose_groups():
+    from pypaw.usersync import families_to_rules, role_families
+
+    tm1_users = [tm1_user(f"r{r}", [f"FIN_Report_{r}", f"GEO_{r}"]) for r in ("EMEA", "APAC", "AMER")]
+    tm1_users += [tm1_user(f"c{n}", [f"Collector_{n}"]) for n in range(3)] + [tm1_user("z", ["Lonely"])]
+    tm1 = read_tm1({"Sales": tm1_service(tm1_users)}, SyncRules())
+    users = [User(id=u.name, login_id=u.name) for u in tm1_users]
+    paw = read_paw(fake_paw(users, [Group(id="R", name="fin_report")], {"R": users[:3]}), SyncRules())
+    families, alone = role_families(tm1, paw)
+    by_prefix = {f.prefix: f for f in families}
+    assert set(by_prefix) == {"FIN_Report_", "GEO_", "Collector_"}
+    assert by_prefix["FIN_Report_"].scopes == ["AMER", "APAC", "EMEA"]
+    assert by_prefix["GEO_"].scope_only and not by_prefix["Collector_"].scope_only
+    assert alone == [("Sales", "Lonely")]
+    draft = families_to_rules(families)
+    report = next(r for r in draft["rules"] if r["tm1_pattern"].startswith("^FIN"))
+    assert report["paw"] == "fin_report" and "new" not in report  # reused, members match
+    collector = next(r for r in draft["rules"] if "Collector" in r["tm1_pattern"])
+    assert collector["new"] and collector["paw"] == "Collector"
+    assert [s["prefix"] for s in draft["scope_only"]] == ["GEO_"]
+    assert SyncRules.from_dict(draft).paw_groups_for("Other", "FIN_Report_LATAM") == ["fin_report"]

@@ -452,3 +452,109 @@ def load_snapshot(path: Any) -> Tuple[Tm1Side, Dict[str, PawUser]]:
         side.users[key] = Tm1User(key, set(u["names"]), {tuple(g) for g in u["groups"]}, set(u["instances"]))
     paw = {k: PawUser(k, u["name"], u["state"], set(u["groups"])) for k, u in data["paw"].items()}
     return side, paw
+
+
+_SEPARATORS = re.compile(r"[_\- ]")
+
+
+@dataclass
+class Family:
+    """TM1 groups sharing a name prefix (a role) and differing by the rest (a scope)."""
+
+    prefix: str  # as written in the first group seen, separator included
+    groups: Set[Tuple[str, str]] = field(default_factory=set)  # (database, TM1 group)
+    members: Set[str] = field(default_factory=set)  # logins, when users were read
+    best_paw_group: Optional[str] = None  # existing PAW group closest to the members
+    best_overlap: float = 0.0  # Jaccard index between the members and that group
+
+    @property
+    def scopes(self) -> List[str]:
+        return sorted({g[len(self.prefix) :] for _, g in self.groups})
+
+    @property
+    def scope_only(self) -> bool:
+        """A one-word, upper-case prefix (GEO_, BRAND_) usually names a data scope, not a
+        role; a word like ``Collector_`` stays a role. A guess for the review."""
+        tokens = [t for t in _SEPARATORS.split(self.prefix) if t]
+        return len(tokens) <= 1 and (not tokens or tokens[0].isupper() or tokens[0].isdigit())
+
+    def rule(self, paw_group: Optional[str] = None) -> Dict[str, Any]:
+        return {"tm1_pattern": f"^{re.escape(self.prefix)}.+$", "paw": paw_group or self.suggested_name}
+
+    @property
+    def suggested_name(self) -> str:
+        return " ".join(t for t in _SEPARATORS.split(self.prefix) if t)
+
+
+def role_families(
+    tm1: Tm1Side, paw: Optional[Dict[str, PawUser]] = None, min_groups: int = 3
+) -> Tuple[List[Family], List[Tuple[str, str]]]:
+    """Group TM1 group names by prefix: ``FPA_Report_EMEA``, ``FPA_Report_APAC``, ... give
+    the family ``FPA_Report_`` (the role) with scopes EMEA, APAC. Names are compared
+    case-insensitively; a name joins the longest prefix (cut at ``_``, ``-`` or space)
+    shared by at least ``min_groups`` names. Returns the families, largest first, and
+    the groups in no family. With ``paw``, each family also gets the existing PAW group
+    whose members are closest to its own (to reuse rather than create).
+    """
+    names: Dict[str, Set[Tuple[str, str]]] = {}
+    members: Dict[Tuple[str, str], Set[str]] = {}
+    for user in tm1.users.values():
+        for pair in user.groups:
+            if pair[1].lower() not in TM1_BUILTIN_GROUPS:
+                names.setdefault(pair[1], set()).add(pair)
+                members.setdefault(pair, set()).add(user.login)
+
+    def prefixes(name: str) -> List[str]:
+        cuts = [m.end() for m in _SEPARATORS.finditer(name) if m.end() < len(name)]
+        return [name[:c] for c in reversed(cuts)]  # longest first
+
+    counts: Dict[str, int] = {}
+    for name in names:
+        for p in prefixes(name):
+            counts[p.lower()] = counts.get(p.lower(), 0) + 1
+    families: Dict[str, Family] = {}
+    alone: List[Tuple[str, str]] = []
+    for name, pairs in sorted(names.items()):
+        chosen = next((p for p in prefixes(name) if counts[p.lower()] >= min_groups), None)
+        if chosen is None:
+            alone.extend(sorted(pairs))
+            continue
+        family = families.setdefault(chosen.lower(), Family(chosen))
+        family.groups.update(pairs)
+        for pair in pairs:
+            family.members |= members[pair]
+    if paw:
+        paw_members: Dict[str, Set[str]] = {}
+        for user in paw.values():
+            for group in user.groups:
+                paw_members.setdefault(group, set()).add(user.login)
+        for family in families.values():
+            known = {m for m in family.members if m in paw}
+            for group, holders in paw_members.items():
+                overlap = len(known & holders) / len(known | holders) if known | holders else 0.0
+                if overlap > family.best_overlap:
+                    family.best_paw_group, family.best_overlap = group, overlap
+    return sorted(families.values(), key=lambda f: (-len(f.groups), f.prefix.lower())), alone
+
+
+def families_to_rules(families: Iterable[Family], reuse_overlap: float = 0.7) -> Dict[str, Any]:
+    """A rules draft, one pattern rule per family. A family reuses its closest existing
+    PAW group when their members overlap by ``reuse_overlap`` (Jaccard), otherwise it
+    proposes a new group name, marked ``"new": true``. Scope-only families are listed
+    apart, without a rule."""
+    rules, scope_only = [], []
+    for f in families:
+        if f.scope_only:
+            scope_only.append({"prefix": f.prefix, "groups": len(f.groups), "scopes": f.scopes[:20]})
+            continue
+        reuse = f.best_paw_group if f.best_paw_group and f.best_overlap >= reuse_overlap else None
+        rule = f.rule(reuse)
+        rule.update(groups=len(f.groups), members=len(f.members), scopes=f.scopes[:20])
+        if reuse:
+            rule["overlap"] = round(f.best_overlap, 2)
+        else:
+            rule["new"] = True
+            if f.best_paw_group:
+                rule["closest_existing"] = {"paw": f.best_paw_group, "overlap": round(f.best_overlap, 2)}
+        rules.append(rule)
+    return {"strip_domain": True, "ignore_users": [], "rules": rules, "scope_only": scope_only}
