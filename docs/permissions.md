@@ -65,13 +65,46 @@ Pick the lightest option that works on your installation:
    - This changes the folder's own permissions, and adding a principal cuts
      inheritance. Note the permissions and the inheritance setting first, and put them
      back afterwards: removing yourself does not restore inheritance.
-   - Prefer option 3 where a group holds Full control: it leaves folder permissions
-     untouched. Whether the REST API accepts the same change from an administrator
-     without Full control is **[Untested]**; pypaw only warns in that case, it does not
-     stop the write, and it reads every write back.
+   - pypaw automates this, on request only: see
+     [A service account that is a PAW administrator](#a-service-account-that-is-a-paw-administrator).
 
-pypaw never tries to get around these rules. When it cannot act, it says so and names
-what is missing.
+## A service account that is a PAW administrator
+
+In TM1, an ADMIN user can do everything. PAW gives its administrators no rights on folders
+below the root of `/shared`, but lets them change the permissions of any folder. pypaw can
+use that so that one migration service account, a PAW administrator with no group at all,
+can carry out every import:
+
+```
+python examples/package_import.py packages/Sales --env QAL --grant-access          # lists what it would grant
+python examples/package_import.py packages/Sales --env QAL --grant-access --apply
+```
+
+With `--grant-access` (library: `pypaw.access.TemporaryAccess`):
+
+- the dry run lists the folders and assets where the account lacks Full control;
+- before any change, each one's own permissions and inheritance setting are saved to
+  `dumps/access_backup_<time>.json`;
+- the account gets Full control on the nearest existing target folder, then on each
+  existing asset the import changes, top down (an asset that inherits gets the rights it
+  inherited as its own entries, since adding an entry cuts inheritance);
+- at the end, even after an error, the saved permissions are written back, newest first,
+  and read back to check they are identical. Permissions the import itself sets on those
+  assets are written at that moment instead, without the account;
+- if the run is cut short, `--restore-access dumps/access_backup_<time>.json` puts them back.
+
+It needs a session login, as every permission write does. pypaw never does this unless
+asked: raising an account's rights stays the caller's decision.
+
+Status:
+
+- **[Observed]** Through the API, on folders the administrator created: granting, putting
+  back the exact permissions and restoring inheritance work, and children with their own
+  permissions are left untouched (`recursive=false`). Checked with
+  `examples/test_self_grant.py`.
+- **[Untested]** Through the API, on a folder the administrator could not open before.
+  `examples/test_grant_existing.py` checks it on an existing folder, read only apart from
+  the grant it puts back.
 
 ## What pypaw does with permissions
 

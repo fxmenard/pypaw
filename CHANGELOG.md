@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format follows
   just after it was written. The README explains how to keep it private on Windows.
 
 ### Added
+- `pypaw.access.TemporaryAccess` and `package_import.py --grant-access`: a PAW
+  administrator (such as a migration service account with no group) takes Full control
+  where it lacks it, and the exact permissions and inheritance are put back afterwards,
+  even after an error. `--restore-access FILE` finishes an interrupted run. Opt-in only.
 - `pypaw.usersync` (read only): compare PAW users and groups with TM1 databases, TM1
   being the reference (the union of the databases read). Rules map TM1 groups to PAW
   groups, many to many, cumulative, optionally per database. An unreadable database is

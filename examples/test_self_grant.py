@@ -125,7 +125,11 @@ def main():
         effective = paw.content.get_permissions(closed.id, effective=True)
         check("you have no Full control on 'closed'", SECURE not in rights_of(effective, mine))
         listed, why = can_list(paw, closed.id)
-        print(f"  listing 'closed': {'allowed' if listed else 'refused ' + why}")
+        check(
+            "'closed' is really closed to you (listing refused)",
+            not listed,
+            "listing still allowed: you created it or belong to the group, so steps 2-3 prove less" if listed else why,
+        )
 
         print("\n2. grant yourself Full control on 'closed'")
         granted = write(

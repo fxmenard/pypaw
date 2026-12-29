@@ -419,8 +419,13 @@ def apply_import(
     rename: Optional[Callable[[str], str]] = None,
     backup_dir: "str | Path | None" = None,
     progress: Optional[Callable[[int, Action], None]] = None,
+    access: Any = None,
 ) -> List[Action]:
     """Carry out a plan from :func:`plan_import`. Returns the actions that failed.
+
+    ``access``: a :class:`pypaw.access.TemporaryAccess` that granted the logged-in user Full
+    control. Permissions planned for an asset it granted are written when it puts things
+    back, at the end, so the access lasts for the whole import.
 
     Before an update, the current content of the target asset is saved under
     ``backup_dir`` (required when the plan updates anything).
@@ -467,6 +472,9 @@ def apply_import(
                     saved.write_text(
                         json.dumps({"id": target.id, "path": action.path, "permissions": current}), "utf-8"
                     )
+                if access is not None and access.is_granted(target.id):
+                    access.set_final(target.id, action.permissions)
+                    continue
                 paw.content.set_permissions(target.id, action.permissions)
         except PAWRestException as e:
             action.note = f"HTTP {e.status_code}: {e.message[:200]}"

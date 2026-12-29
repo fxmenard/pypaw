@@ -34,6 +34,7 @@ import envconfig
 from connect import connect
 
 from pypaw import PAWRestException
+from pypaw.access import TemporaryAccess, ensure_access_for_plan, restore_access
 from pypaw.package import apply_import, load_manifest, plan_import, resolve_folder_id, restore_permissions
 from pypaw.permissions import (
     SECURE,
@@ -95,6 +96,17 @@ def main():
     )
     parser.add_argument("--groups-only", action="store_true", help="skip rights given to individual users")
     parser.add_argument("--restore-permissions", type=Path, metavar="BACKUP_DIR", help="undo permission changes")
+    parser.add_argument(
+        "--grant-access",
+        action="store_true",
+        help="PAW administrators: take Full control where missing for the import, then put the permissions back",
+    )
+    parser.add_argument(
+        "--restore-access",
+        type=Path,
+        metavar="FILE",
+        help="put back permissions saved by an interrupted --grant-access",
+    )
     parser.add_argument("--apply", action="store_true", help="write to PAW (after confirmation)")
     args = parser.parse_args()
 
@@ -108,6 +120,12 @@ def main():
         print(f"Permissions restored from {args.restore_permissions}; {len(failed)} failed")
         for path in failed:
             print(f"  failed {path}")
+        return
+    if args.restore_access:
+        paw = connect()
+        failed = restore_access(paw, args.restore_access)
+        paw.logout()
+        print(f"{len(failed)} failed" + (f": {failed}" if failed else "; all permissions put back"))
         return
     if args.package is None:
         parser.error("the package directory is required")
@@ -155,7 +173,13 @@ def main():
         print(f"  {n:>5}  {old} -> {new}")
     if missing:
         print(f"\nWARNING: these target instances do not exist on this PAW: {', '.join(missing)}")
-    if principals is not None and any(a.kind == "permissions" for a in actions):
+    if args.grant_access:
+        principals = principals or Principals.load(paw)
+        preview = TemporaryAccess(paw, principals, DUMPS / "unused.json", dry_run=True)
+        print("\nAccess (--grant-access): folders and assets where you lack Full control now")
+        ensure_access_for_plan(preview, paw, target, actions)
+        print(f"  {len(preview.grants)} to grant (fewer if some inherit from those above)")
+    elif principals is not None and any(a.kind == "permissions" for a in actions):
         warn_without_full_control(paw, principals, target)
     absent = Counter(m for a in actions for m in a.missing)
     if absent:
@@ -166,6 +190,8 @@ def main():
         print(f"  error  {a.path}: {a.note}")
     print(f"Details: {plan_file}")
 
+    if args.apply and args.grant_access and type(paw.rest.auth).__name__ != "SessionLogin":
+        raise SystemExit("--grant-access needs a session login (set PAW_USER). Nothing was written.")
     if args.apply and args.permissions and type(paw.rest.auth).__name__ != "SessionLogin":
         # PAW writes permissions only through its web UI's endpoint, which refuses OAuth tokens
         raise SystemExit(
@@ -192,7 +218,21 @@ def main():
         if i % 10 == 0:
             print(f"    {i}/{len(todo)} ... {action.path[-70:]}")
 
-    failed = apply_import(paw, args.package, todo, rename, backup_dir=backup, progress=progress)
+    if args.grant_access:
+        access_file = DUMPS / f"access_backup_{datetime.now():%Y%m%d_%H%M%S}.json"
+        with TemporaryAccess(paw, principals, access_file) as access:
+            problem = ensure_access_for_plan(access, paw, target, todo)
+            if problem:
+                print(f"Stopped before importing: {problem}")
+                failed = todo
+            else:
+                failed = apply_import(
+                    paw, args.package, todo, rename, backup_dir=backup, progress=progress, access=access
+                )
+        if access_file.exists():
+            print(f"Some permissions could not be put back: retry with --env {args.env} --restore-access {access_file}")
+    else:
+        failed = apply_import(paw, args.package, todo, rename, backup_dir=backup, progress=progress)
     paw.logout()
     print(f"\nDone: {len(todo) - len(failed)} written, {len(failed)} failed")
     for a in failed[:20]:
