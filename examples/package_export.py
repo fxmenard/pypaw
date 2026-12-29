@@ -55,7 +55,9 @@ def main():
         with TemporaryAccess(paw, Principals.load(paw), access_file) as access:
             result = export_package(paw, args.folder, out, progress, permissions=args.permissions, access=access)
         if access_file.exists():
-            print(f"Some permissions were not put back: package_import.py --env ENV --restore-access {access_file}")
+            print(
+                f"ERROR: Some permissions were not put back: package_import.py --env ENV --restore-access {access_file}"
+            )
     else:
         result = export_package(paw, args.folder, out, progress, permissions=args.permissions)
     paw.logout()
@@ -71,6 +73,9 @@ def main():
         print(f"{len(result.errors)} assets could not be read (listed in manifest.json 'errors'):")
         for e in result.errors[:20]:
             print(f"    HTTP {e['http_status']}  {e['path']}")
+
+    if args.grant_access and access_file.exists():
+        raise SystemExit(1)  # some permissions differ from the saved ones: the file is kept
 
 
 if __name__ == "__main__":

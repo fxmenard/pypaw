@@ -230,7 +230,9 @@ def main():
                     paw, args.package, todo, rename, backup_dir=backup, progress=progress, access=access
                 )
         if access_file.exists():
-            print(f"Some permissions could not be put back: retry with --env {args.env} --restore-access {access_file}")
+            print(
+                f"ERROR: some permissions were not put back: retry with --env {args.env} --restore-access {access_file}"
+            )
     else:
         failed = apply_import(paw, args.package, todo, rename, backup_dir=backup, progress=progress)
     paw.logout()
@@ -241,6 +243,9 @@ def main():
         print(f"Previous versions saved in {backup}")
         if (backup / "permissions").exists():
             print(f"Undo permission changes with: --env {args.env} --restore-permissions {backup}")
+
+    if args.grant_access and access_file.exists():
+        raise SystemExit(1)  # some permissions differ from the saved ones: the file is kept
 
 
 if __name__ == "__main__":
