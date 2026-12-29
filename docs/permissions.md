@@ -129,8 +129,18 @@ Status:
   login and group name. The start folder keeps its effective permissions.
 - `plan_import(..., principals=Principals.load(target))` plans them on the target:
   - Assets created by the import get the package's permissions.
-  - Existing assets keep their own, unless `permission_mode="merge"` (add, never
-    remove) or `"replace"` is given.
+  - Existing folders and assets are aligned on the package by default
+    (`permission_mode="align"`): a developer who added a group in the source gets it on
+    the target, and rights the source no longer has are removed. Where a user or group
+    of the package is missing on the target, nothing is removed on that element: the
+    rights found are added and the missing ones reported. Other modes: `"replace"`
+    (exact copy), `"merge"` (add, never remove), `"new"` (existing ones keep theirs).
+  - The plan names, for each existing element, the users and groups added and removed.
+  - Permissions that would leave an existing element to administrators only (no entry,
+    inheritance cut) are never applied.
+  - Assets of the target that are not in the package are kept, with their own
+    permissions. The plan lists them when their folder's permissions change, and says
+    which ones inherit from it.
   - Users and groups missing on the target are reported and skipped. The rest is
     applied as in the source, inheritance cut included.
   - Inheritance is kept only when none of the users and groups exists on the target,

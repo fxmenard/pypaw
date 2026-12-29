@@ -44,6 +44,15 @@ All notable changes to this project are documented here. The format follows
 - `GroupService.get_users` and `UserService.get_groups` read every page (PAW pages user
   lists by 200), so large groups are no longer cut short.
 
+### Changed
+- Import defaults, for delivery from one environment to another: assets of the package
+  replace those of the target (`--keep-existing` skips them), assets only in the target
+  are kept, and the permissions of existing folders and assets are aligned on the
+  package (`permission_mode="align"`, which removes nothing where a principal is
+  missing on the target). The plan names the users and groups added and removed, and
+  lists the kept assets whose folder's permissions change. Previous defaults:
+  `--keep-existing --permissions-mode new`.
+
 ## [0.1.0a2] - 2026-12-26
 
 ### Changed

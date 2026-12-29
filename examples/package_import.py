@@ -8,18 +8,22 @@ Usage:
 
 Without --apply nothing is written: the plan (folders and assets to create, update or
 skip, and every instance reference rewritten, e.g. SALESDEV -> SALESQAL) is printed
-and saved to dumps/import_plan_<ENV>.csv. Existing assets are skipped unless
---overwrite; their current content is then backed up to dumps/import_backup_<time>/
-before being replaced. Cubes, titles and folder names are never rewritten.
+and saved to dumps/import_plan_<ENV>.csv. Assets of the package replace those of the
+target (their current content is backed up to dumps/import_backup_<time>/ first);
+--keep-existing skips them instead. Assets of the target that are not in the package
+are always kept, and listed when their folder's permissions change. Cubes, titles and
+folder names are never rewritten.
 
 With --permissions, the permissions saved by package_export.py --permissions are
 applied by user login and group name; users and groups missing on the target are
 reported and skipped, the rest applied as in the source (create the missing ones
-later, then import again with --permissions-mode merge to add their rights). For assets that
-already exist on the target, --permissions-mode decides: new (default) keeps their
-permissions, merge adds the package's without removing any, replace copies them
-exactly. --groups-only skips rights given to individual users. Permissions changed on
-existing assets are backed up first; put them back with --restore-permissions DIR.
+later, then import again to add their rights). For folders and assets that already
+exist on the target, --permissions-mode decides: align (default) copies the package's
+permissions, but removes nothing where a user or group of the package is missing on
+the target; replace copies them exactly; merge adds without removing; new keeps them.
+The plan names the users and groups each change adds and removes.
+--groups-only skips rights given to individual users. Permissions changed on existing
+assets are backed up first; put them back with --restore-permissions DIR.
 Applying permissions needs a session login (PAW_USER): PAW refuses OAuth tokens there.
 """
 
@@ -85,14 +89,18 @@ def main():
     parser.add_argument("--env", required=True, help="target environment, as named in environments.json")
     parser.add_argument("--to", help="target folder (default: the folder the package was exported from)")
     parser.add_argument("--config", default="environments.json")
-    parser.add_argument("--overwrite", action="store_true", help="update assets that already exist")
+    parser.add_argument(
+        "--keep-existing", action="store_true", help="skip assets that already exist (default: replace them)"
+    )
+    parser.add_argument("--overwrite", action="store_true", help=argparse.SUPPRESS)  # now the default
     parser.add_argument("--no-remap", action="store_true", help="import the content unchanged")
     parser.add_argument("--permissions", action="store_true", help="also apply the permissions saved in the package")
     parser.add_argument(
         "--permissions-mode",
-        choices=("new", "merge", "replace"),
-        default="new",
-        help="for assets that already exist: keep their permissions (new), add (merge) or copy exactly (replace)",
+        choices=("align", "replace", "merge", "new"),
+        default="align",
+        help="for folders and assets that already exist: copy the package's (align, the default, removes nothing "
+        "where a principal is missing), copy exactly (replace), add (merge) or keep theirs (new)",
     )
     parser.add_argument("--groups-only", action="store_true", help="skip rights given to individual users")
     parser.add_argument("--restore-permissions", type=Path, metavar="BACKUP_DIR", help="undo permission changes")
@@ -150,7 +158,7 @@ def main():
         target,
         rename,
         known,
-        overwrite=args.overwrite,
+        overwrite=not args.keep_existing,
         principals=principals,
         permission_mode=args.permissions_mode,
         users=not args.groups_only,
@@ -186,6 +194,16 @@ def main():
         print(f"\nWARNING: {len(absent)} users/groups of the source are unknown on this PAW; their rights are skipped:")
         for who, n in absent.most_common(15):
             print(f"  {n:>5}  {who}")
+    changes = [a for a in actions if a.kind == "permissions" and a.target_id]
+    if changes:
+        print(f"\nPermissions of {len(changes)} existing folders and assets change:")
+        for a in changes[:30]:
+            print(f"  {a.path}: {a.note}")
+    kept = [a for a in actions if a.kind == "keep"]
+    if kept:
+        print(f"\n{len(kept)} assets of the target are not in the package and are kept:")
+        for a in kept[:30]:
+            print(f"  {a.path}: {a.note}")
     for a in [a for a in actions if a.kind == "error"][:10]:
         print(f"  error  {a.path}: {a.note}")
     print(f"Details: {plan_file}")
@@ -205,7 +223,7 @@ def main():
     todo = [a for a in actions if a.kind in ("create-folder", "create", "update", "permissions")]
     expected = "yes"
     is_prod = config["environments"][args.env].get("suffix", "") == ""
-    if is_prod and args.permissions and args.permissions_mode == "replace":
+    if is_prod and args.permissions and args.permissions_mode in ("replace", "align") and changes:
         expected = args.env  # replacing permissions in production: type its name, not just yes
     answer = input(f"\nWrite {len(todo)} changes to {target!r} on {args.env}? Type {expected} to continue: ")
     if answer.strip().lower() != expected.lower():

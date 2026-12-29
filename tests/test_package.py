@@ -132,12 +132,12 @@ def test_plan_then_apply_remaps_and_creates(tmp_path):
     assert view_props == {"tm1viewServer": "SALESQAL"}  # remapped, source path dropped
 
 
-def test_existing_assets_are_skipped_unless_overwrite_and_updates_need_a_backup(tmp_path):
+def test_existing_assets_are_replaced_by_default_and_updates_need_a_backup(tmp_path):
     export_package(FakePAW(SOURCE), "shared/Sales", tmp_path)
     target = FakePAW(SOURCE)
-    actions = plan_import(target, tmp_path, "shared/Sales")
+    actions = plan_import(target, tmp_path, "shared/Sales", overwrite=False)
     assert {a.kind for a in actions} == {"skip"}
-    actions = plan_import(target, tmp_path, "shared/Sales", overwrite=True)
+    actions = plan_import(target, tmp_path, "shared/Sales")
     assert {a.kind for a in actions} == {"update"}
     with pytest.raises(ValueError):
         apply_import(target, tmp_path, actions)
@@ -228,7 +228,7 @@ def _package_with_rights(tmp_path):
     export_package(source, "shared/Sales", tmp_path, permissions=True)
 
 
-def _target():
+def _target(**extra):
     items = {
         "shared": {"type": "folder"},
         "shared/Sales": {"type": "folder"},
@@ -239,7 +239,9 @@ def _target():
             "effective": {"permissions": [{"group": "EVERYONE", "permissions": ["list", "open"]}], "inherit": True},
         },
     }
-    return FakePAW(items, users=[("T-U1", "jdoe")], groups=[("T-1", "Finance"), ("T-2", "Audit")])
+    items.update(extra.pop("items", {}))
+    users = extra.pop("users", [("T-U1", "jdoe")])
+    return FakePAW(items, users=users, groups=[("T-1", "Finance"), ("T-2", "Audit")])
 
 
 def _plan_rights(target, tmp_path, **options):
@@ -247,10 +249,63 @@ def _plan_rights(target, tmp_path, **options):
     return [a for a in actions if a.type == "permissions" and a.path.endswith("Plan")]
 
 
-def test_existing_assets_keep_their_rights_by_default(tmp_path):
+def test_existing_assets_keep_their_rights_in_mode_new(tmp_path):
+    _package_with_rights(tmp_path)
+    [action] = _plan_rights(_target(), tmp_path, permission_mode="new")
+    assert action.kind == "skip" and "kept" in action.note
+
+
+def test_align_by_default_copies_the_source_and_names_the_changes(tmp_path):
     _package_with_rights(tmp_path)
     [action] = _plan_rights(_target(), tmp_path)
-    assert action.kind == "skip" and "kept" in action.note
+    assert action.kind == "permissions"
+    assert action.permissions == {
+        "permissions": [
+            {"group": "T-1", "permissions": ["list", "open", "write"]},
+            {"user": "T-U1", "permissions": ["list", "open"]},
+        ],
+        "inherit": True,
+    }
+    assert "adds group:Finance, user:jdoe" in action.note and "removes group:Audit" in action.note
+
+
+def test_align_removes_nothing_where_a_principal_is_missing(tmp_path):
+    _package_with_rights(tmp_path)
+    [action] = _plan_rights(_target(users=[]), tmp_path)
+    kept = {e.get("group") for e in action.permissions["permissions"]}
+    assert "T-2" in kept and "T-1" in kept  # Audit kept, Finance added
+    assert action.missing == ["user:jdoe"] and "merge on an existing asset" in action.note
+
+
+def test_assets_left_in_a_changed_folder_are_reported_as_kept(tmp_path):
+    items = {
+        **SOURCE,
+        "shared/Sales": {
+            "type": "folder",
+            "effective": {"permissions": [{"group": "g1", "permissions": ["list", "open"]}], "inherit": True},
+        },
+    }
+    export_package(FakePAW(items, groups=[("g1", "Finance")]), "shared/Sales", tmp_path, permissions=True)
+    old = {"type": "dashboard", "content": {}, "permissions": {"permissions": [], "inherit": True}}
+    target = _target(items={"shared/Sales/Old": old})
+    actions = plan_import(target, tmp_path, "shared/Sales", principals=Principals.load(target))
+    [folder] = [a for a in actions if a.path == "shared/Sales" and a.type == "permissions"]
+    assert folder.kind == "permissions" and "adds group:Finance" in folder.note
+    [kept] = [a for a in actions if a.kind == "keep"]
+    assert kept.path == "shared/Sales/Old" and "inherits from this folder" in kept.note
+
+
+def test_assets_only_in_the_target_are_kept_and_reported(tmp_path):
+    _package_with_rights(tmp_path)
+    old = {"type": "dashboard", "content": {}, "permissions": {"permissions": [], "inherit": True}}
+    target = _target(items={"shared/Sales/Old": old})
+    actions = plan_import(target, tmp_path, "shared/Sales", principals=Principals.load(target))
+    kept = [a for a in actions if a.kind == "keep"]
+    assert all(a.path != "shared/Sales/Plan" for a in kept)
+    # the package grants nobody on the folder itself: never closed
+    [folder] = [a for a in actions if a.path == "shared/Sales" and a.type == "permissions"]
+    assert folder.kind == "skip" and "grants nobody" in folder.note
+    assert not any(a.kind in ("update", "create") and a.path.endswith("Old") for a in actions)
 
 
 def test_merge_adds_without_removing_and_backs_up_then_restores(tmp_path):

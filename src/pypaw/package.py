@@ -346,26 +346,36 @@ def plan_import(
     target_folder: str,
     rename: Optional[Callable[[str], str]] = None,
     known: Any = (),
-    overwrite: bool = False,
+    overwrite: bool = True,
     principals: Optional[Principals] = None,
-    permission_mode: str = "new",
+    permission_mode: str = "align",
     users: bool = True,
 ) -> List[Action]:
     """What importing the package into ``target_folder`` would do. Reads only.
 
     ``rename`` maps an instance name to its name in the target environment (see
     ``pypaw.remap.InstanceNaming``); ``None`` keeps the content unchanged. Existing
-    assets are updated when ``overwrite`` is true, else skipped. With ``principals``
-    (the target's users and groups), the permissions saved in the package are planned
-    too, as ``permissions`` actions after all the others; users and groups the target
-    lacks are listed in ``missing`` and left out. ``permission_mode`` says what happens
-    to assets that already exist on the target: ``new`` leaves their permissions alone
-    (only assets this import creates get the package's), ``merge`` adds the package's
-    entries without removing any, ``replace`` makes them an exact copy. ``users=False``
-    keeps only the rights given to groups.
+    assets are updated when ``overwrite`` is true (the default), else skipped. Assets of
+    the target that are not in the package are always kept; those in a folder whose
+    permissions change are listed as ``keep`` actions (information only).
+
+    With ``principals`` (the target's users and groups), the permissions saved in the
+    package are planned too, as ``permissions`` actions after all the others; users and
+    groups the target lacks are listed in ``missing`` and left out. ``permission_mode``
+    says what happens to folders and assets that already exist on the target:
+
+    - ``align`` (default): they get the package's permissions exactly, except where a user
+      or group of the package is missing on the target: then nothing is removed there,
+      the entries found are added (as ``merge``), so a folder is never closed by mistake;
+    - ``replace``: an exact copy, even when principals are missing;
+    - ``merge``: the package's entries are added, none removed;
+    - ``new``: their permissions are left alone (only what this import creates gets the
+      package's).
+
+    ``users=False`` keeps only the rights given to groups.
     """
-    if permission_mode not in ("new", "merge", "replace"):
-        raise ValueError(f"permission_mode must be new, merge or replace, not {permission_mode!r}")
+    if permission_mode not in ("align", "new", "merge", "replace"):
+        raise ValueError(f"permission_mode must be align, new, merge or replace, not {permission_mode!r}")
     directory = Path(directory)
     manifest = load_manifest(directory)
     root = target_folder.strip("/")
@@ -395,6 +405,7 @@ def plan_import(
         actions.append(
             Action(kind, path, entry["type"], entry["file"], current.id if current else "", changes, warnings, note)
         )
+    changed_folders: List[Tuple[str, Asset]] = []
     if principals is not None:
         created = {a.path.lower() for a in actions if a.kind in ("create", "create-folder")}
         for rel, named in sorted((manifest.get("permissions") or {}).items(), key=lambda kv: kv[0].count("/")):
@@ -407,13 +418,20 @@ def plan_import(
                 # nobody found and inheritance cut: only admins would see it, keep inheritance
                 body["inherit"] = True
             existing = None if path.lower() in created else locate.find(path)
+            if existing is not None and not body["inherit"] and not body["permissions"]:
+                # it would leave the asset to administrators only: never on something that exists
+                actions.append(Action("skip", path, "permissions", note="package grants nobody: permissions kept"))
+                continue
             if existing is not None and permission_mode == "new":
                 actions.append(Action("skip", path, "permissions", note="exists: permissions kept", missing=missing))
                 continue
             target_id = existing.id if existing is not None else ""
+            mode = permission_mode
+            if mode == "align":
+                mode = "merge" if missing else "replace"
             if existing is not None:
                 current = paw.content.get_permissions(existing.id)
-                if permission_mode == "merge":
+                if mode == "merge":
                     inherited = None
                     if not isinstance(current, dict) or current.get("inherit", True):
                         inherited = paw.content.get_permissions(existing.id, effective=True)
@@ -423,7 +441,8 @@ def plan_import(
                     continue
             note = f"{len(body['permissions'])} entries, inherit {'on' if body['inherit'] else 'off'}"
             if existing is not None:
-                note += f" ({permission_mode} on an existing asset)"
+                note += f" ({mode} on an existing asset{_diff_note(current, body, principals)})"
+                changed_folders.append((path, existing))
             if missing and locked_out:
                 note += " (inheritance kept: none of its users or groups exist on the target)"
             elif missing:
@@ -431,7 +450,46 @@ def plan_import(
             actions.append(
                 Action("permissions", path, "permissions", "", target_id, note=note, permissions=body, missing=missing)
             )
+    # assets of the target that the package does not have: kept, but say so where their folder changes
+    in_package = {f"{root}/{rel}".lower() for rel in manifest["folders"]}
+    in_package |= {f"{root}/{e['path']}".lower() for e in manifest["assets"]}
+    for folder_path, folder in changed_folders:
+        if not folder.is_folder:
+            continue
+        for child in locate.children(folder_path):
+            child_path = f"{folder_path}/{child.name}"
+            if child_path.lower() in in_package:
+                continue
+            try:
+                inherits = bool((paw.content.get_permissions(child.id) or {}).get("inherit", True))
+            except PAWRestException:
+                inherits = None
+            note = "not in the package: kept" + (
+                "; inherits from this folder, whose permissions change" if inherits else ""
+            )
+            actions.append(Action("keep", child_path, child.type or "", target_id=child.id, note=note))
     return actions
+
+
+def _diff_note(current: Any, body: Dict[str, Any], principals: Optional[Principals]) -> str:
+    """``"; adds group:X; removes user:Y"`` between two permissions documents."""
+
+    def names(document):
+        out = set()
+        for entry in (document or {}).get("permissions", []):
+            for kind in ("user", "group"):
+                if kind in entry and entry.get("permissions"):
+                    label = principals.name(kind, entry[kind]) if principals else None
+                    out.add(f"{kind}:{label or entry[kind]}")
+        return out
+
+    before, after = names(current if isinstance(current, dict) else {}), names(body)
+    parts = []
+    if after - before:
+        parts.append("adds " + ", ".join(sorted(after - before)))
+    if before - after:
+        parts.append("removes " + ", ".join(sorted(before - after)))
+    return ("; " + "; ".join(parts)) if parts else ""
 
 
 def apply_import(
