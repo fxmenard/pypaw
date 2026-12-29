@@ -167,6 +167,15 @@ class Difference:
     extra_groups: List[str] = field(default_factory=list)  # PAW has, TM1 does not justify
 
 
+def tm1_services(paw: Any, databases: Optional[Iterable[str]] = None) -> Dict[str, Callable[[], Any]]:
+    """``{database: callable}`` for :func:`read_tm1`, through ``paw.tm1`` (every database PAW lists by default).
+
+    Each connection is opened only when read, so one unreachable database does not stop the others.
+    """
+    names = list(databases) if databases is not None else paw.databases.get_all_names()
+    return {db: (lambda db=db: paw.tm1(db)) for db in names}
+
+
 def read_tm1(services: Mapping[str, Any], rules: SyncRules, on_error: Optional[Callable] = None) -> Tm1Side:
     """Users of the TM1 databases ``{name: TM1py TM1Service or a callable returning one}``.
 

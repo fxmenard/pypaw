@@ -123,7 +123,7 @@ def main():
     if type(paw.rest.auth).__name__ != "SessionLogin":
         raise SystemExit("Writing permissions needs a session login: set PAW_USER.")
     if args.restore:
-        failed = restore_access(paw, args.restore)
+        failed = restore_access(paw, args.restore, log=print)
         print("All permissions put back." if not failed else f"Failed: {failed}")
         return
     if not args.folder:
@@ -157,7 +157,7 @@ def main():
         print(f"{found} entries in your name found." + ("" if found else " Nothing left behind."))
         return
     backup = DUMPS / f"access_backup_test_{time.strftime('%Y%m%d-%H%M%S')}.json"
-    access = TemporaryAccess(paw, principals, backup)
+    access = TemporaryAccess(paw, principals, backup, log=print)
 
     print("\n1. before")
     if access.has_full_control(folder_id):

@@ -124,6 +124,7 @@ class ExportResult:
     assets: List[Dict[str, Any]] = field(default_factory=list)
     errors: List[Dict[str, Any]] = field(default_factory=list)
     unknown_principals: List[str] = field(default_factory=list)  # permission ids with no name
+    access_file: Optional[Path] = None  # temporary access not all put back (see PackageService.export)
 
 
 def export_package(

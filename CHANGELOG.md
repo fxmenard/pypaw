@@ -14,6 +14,16 @@ All notable changes to this project are documented here. The format follows
   just after it was written. The README explains how to keep it private on Windows.
 
 ### Added
+- `paw.packages` (`pypaw.packages.PackageService`): package export and import as a
+  library API. `plan()` returns an `ImportPlan` to inspect (counts, permission changes,
+  deletions, assets kept, missing users and groups, folders needing access) without
+  writing; `apply()` returns an `ImportResult` (written, failed, permissions that did not
+  hold, backup and access files) and never prints or asks. Temporary access, deletions
+  and permissions happen only when asked; `apply()` refuses more deletions than
+  `max_deletes` and permission writes without a session login. `restore_permissions`,
+  `restore_deleted` and `restore_access` undo. The example scripts are now thin wrappers
+  over it, with the same options.
+- `InstanceNaming.renamer(env)` and `usersync.tm1_services(paw)`.
 - `package_import.py --delete-missing` (library: `plan_import(delete_missing=True)`):
   folders and assets under the target that the package does not have are deleted.
   Off by default. The plan lists each one; a separate confirmation names the count;

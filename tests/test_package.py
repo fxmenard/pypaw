@@ -432,3 +432,43 @@ def test_verify_permissions_reports_writes_that_did_not_hold(tmp_path):
     # the fake records writes without storing them, like a PAW that ignored them
     wrong = verify_permissions(target, actions)
     assert [a.path for a in wrong] == ["shared/Sales/Plan"] and "not held" in wrong[0].note
+
+
+class SessionLogin:  # stands for pypaw's session login in the checks that need one
+    pass
+
+
+def _with_session(paw):
+    import types
+
+    paw.rest = types.SimpleNamespace(auth=SessionLogin())
+    return paw
+
+
+def test_package_service_plans_applies_and_verifies(tmp_path):
+    from pypaw.packages import PackageService
+
+    _package_with_rights(tmp_path)
+    target = _with_session(_target(items={"shared/Sales/Old": {"type": "dashboard", "content": {}}}))
+    packages = PackageService(target)
+    plan = packages.plan(tmp_path, "shared/Sales", permissions=True)
+    assert plan.counts()["update"] == 1 and plan.permission_changes
+    assert target.content.calls == []  # planning writes nothing
+    result = packages.apply(plan, tmp_path / "bk")
+    assert result.written == len(plan.changes) and not result.failed
+    # the fake does not store permissions: the final read-back must say so
+    assert [a.path for a in result.not_held] == ["shared/Sales/Plan"] and not result.ok
+
+
+def test_package_service_refuses_too_many_deletions_before_writing(tmp_path):
+    from pypaw.exceptions import PAWException
+    from pypaw.packages import PackageService
+
+    export_package(FakePAW(READABLE), "shared/Sales", tmp_path / "pkg")
+    extra = {f"shared/Sales/Old{i}": {"type": "dashboard", "content": {}} for i in range(3)}
+    target = _with_session(FakePAW({**READABLE, **extra}))
+    plan = PackageService(target).plan(tmp_path / "pkg", delete_missing=True)
+    assert len(plan.deletes) == 3
+    with pytest.raises(PAWException, match="max_deletes"):
+        PackageService(target).apply(plan, tmp_path / "bk", max_deletes=2)
+    assert target.content.calls == []

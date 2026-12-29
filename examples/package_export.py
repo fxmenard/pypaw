@@ -12,15 +12,11 @@ by git because it holds your company's content.
 
 import argparse
 import re
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 
 import envconfig
 from connect import connect
-
-from pypaw.access import TemporaryAccess
-from pypaw.package import export_package
-from pypaw.permissions import Principals
 
 
 def main():
@@ -48,18 +44,13 @@ def main():
         if i % 25 == 0:
             print(f"    {i} items ... {rel[:80]}")
 
-    if args.grant_access:
-        if type(paw.rest.auth).__name__ != "SessionLogin":
-            raise SystemExit("--grant-access needs a session login (set PAW_USER).")
-        access_file = Path("dumps") / f"access_backup_{datetime.now():%Y%m%d_%H%M%S}.json"
-        with TemporaryAccess(paw, Principals.load(paw), access_file) as access:
-            result = export_package(paw, args.folder, out, progress, permissions=args.permissions, access=access)
-        if access_file.exists():
-            print(
-                f"ERROR: Some permissions were not put back: package_import.py --env ENV --restore-access {access_file}"
-            )
-    else:
-        result = export_package(paw, args.folder, out, progress, permissions=args.permissions)
+    if args.grant_access and type(paw.rest.auth).__name__ != "SessionLogin":
+        raise SystemExit("--grant-access needs a session login (set PAW_USER).")
+    result = paw.packages.export(
+        args.folder, out, permissions=args.permissions, grant_access=args.grant_access, progress=progress, log=print
+    )
+    if result.access_file:
+        print(f"ERROR: permissions not put back: package_import.py --env ENV --restore-access {result.access_file}")
     paw.logout()
     print(f"\nExported {len(result.assets)} assets and {len(result.folders)} folders to {out}")
     if result.unknown_principals:
@@ -74,7 +65,7 @@ def main():
         for e in result.errors[:20]:
             print(f"    HTTP {e['http_status']}  {e['path']}")
 
-    if args.grant_access and access_file.exists():
+    if result.access_file:
         raise SystemExit(1)  # some permissions differ from the saved ones: the file is kept
 
 

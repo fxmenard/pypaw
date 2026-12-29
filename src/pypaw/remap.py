@@ -133,6 +133,12 @@ class InstanceNaming:
         bare = [env for env, suffix in self.suffixes.items() if not suffix]
         return name, (bare[0] if bare else "")
 
+    def renamer(self, target_env: str) -> Callable[[str], str]:
+        """``rename`` bound to ``target_env``, ready for ``paw.packages.plan(rename=...)``."""
+        if target_env not in self.suffixes:
+            raise ValueError(f"unknown environment {target_env!r}; known: {sorted(self.suffixes)}")
+        return lambda name: self.rename(name, target_env)
+
     def rename(self, name: str, target_env: str) -> str:
         if target_env not in self.suffixes:
             raise ValueError(f"unknown environment {target_env!r}; known: {sorted(self.suffixes)}")

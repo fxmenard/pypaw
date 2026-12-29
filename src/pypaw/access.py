@@ -57,6 +57,10 @@ def _same(current: Any, wanted: Dict[str, Any]) -> bool:
     return norm(current) == norm(wanted)
 
 
+def _quiet(message: str) -> None:
+    """Default logger: the library prints nothing; pass ``log=print`` to follow each step."""
+
+
 @dataclass
 class Grant:
     asset_id: str
@@ -72,7 +76,7 @@ class TemporaryAccess:
     Use it as a context manager::
 
         with TemporaryAccess(paw, principals, "dumps/access_backup.json") as access:
-            access.ensure(folder_id, "shared/Finance")
+            access.ensure_path("shared/Finance/Closed folder")  # each level that needs it
             ...  # work in the folder
 
     ``dry_run=True`` only records which assets would be changed (see :attr:`grants`).
@@ -82,7 +86,7 @@ class TemporaryAccess:
     principals: Principals
     backup_file: Path
     dry_run: bool = False
-    log: Callable[[str], None] = print
+    log: Callable[[str], None] = _quiet
     grants: List[Grant] = field(default_factory=list)
 
     def __post_init__(self):
@@ -100,6 +104,25 @@ class TemporaryAccess:
 
     def is_granted(self, asset_id: str) -> bool:
         return any(g.asset_id == asset_id for g in self.grants)
+
+    def ensure_path(self, path: str) -> List[str]:
+        """Full control on the folder or asset at ``path`` and on every folder above it that
+        cuts inheritance, top down. Returns the paths granted."""
+        from pypaw.package import resolve_folder_id  # local: package imports permissions too
+
+        parts = path.strip("/").split("/")
+        chain = []
+        for i in range(1, len(parts) + 1):
+            sub = "/".join(parts[:i])
+            if i == 1 and sub in ("shared", "personal"):
+                continue  # the roots carry no permissions of their own
+            asset_id = resolve_folder_id(self.paw, sub)
+            if not asset_id and i == len(parts):  # the last part may be an asset, not a folder
+                asset_id = getattr(self.paw.content.get_by_path(sub), "id", None)
+            if not asset_id:
+                raise PAWRestException(f"{sub!r} not found", 404)
+            chain.append((asset_id, sub))
+        return ensure_chain(self, chain)
 
     def ensure(self, asset_id: str, path: str = "") -> bool:
         """Full control on ``asset_id`` for the logged-in user. Returns True if it had to be granted."""
@@ -179,7 +202,7 @@ def _restore(paw, grants: List[Grant], log: Callable[[str], None]) -> List[str]:
     return failed
 
 
-def restore_access(paw, backup_file: "str | Path", log: Callable[[str], None] = print) -> List[str]:
+def restore_access(paw, backup_file: "str | Path", log: Callable[[str], None] = _quiet) -> List[str]:
     """Write back the permissions saved by an interrupted :class:`TemporaryAccess`.
 
     The file is removed when everything was put back. Returns the paths that failed.

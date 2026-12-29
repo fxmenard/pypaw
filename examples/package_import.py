@@ -40,58 +40,25 @@ from pathlib import Path
 import envconfig
 from connect import connect
 
-from pypaw import PAWRestException
-from pypaw.access import TemporaryAccess, ensure_access_for_plan, restore_access
-from pypaw.package import (
-    apply_import,
-    load_manifest,
-    plan_import,
-    resolve_folder_id,
-    restore_deleted,
-    restore_permissions,
-    verify_permissions,
-)
-from pypaw.permissions import (
-    SECURE,
-    Principals,
-    full_control_holders,
-    principals_of_current_user,
-    rights_of,
-)
+from pypaw.exceptions import PAWException
 
 DUMPS = Path("dumps")
 
 
 def warn_without_full_control(paw, principals, target):
     """Say so when the logged-in user lacks Full control where the permissions would go."""
-    mine = principals_of_current_user(paw, principals)
-    if mine is None:
-        print("\nNote: could not tell whether you hold Full control on the target.")
+    holders = paw.packages.full_control_holders(target, principals)
+    if holders is None:
         return
-    folder = target.strip("/")
-    while folder:
-        try:
-            folder_id = resolve_folder_id(paw, folder)
-        except PAWRestException:
-            folder_id = None
-        if not folder_id:
-            folder = folder.rpartition("/")[0]  # not created yet: its parent decides
-            continue
-        effective = paw.content.get_permissions(folder_id, effective=True)
-        if SECURE not in rights_of(effective, mine):
-            print(
-                f"\nWARNING: you lack Full control on {folder!r}: PAW will not let you set permissions there. "
-                "See docs/permissions.md (or run audit_permissions.py)."
-            )
-            holders = full_control_holders(effective, principals)
-            groups = [h.split(":", 1)[1] for h in holders if h.startswith("group:")]
-            if groups:
-                print(f"  Groups with Full control there: {', '.join(groups)}.")
-                print("  An administrator who manages groups can join one of them (see docs/permissions.md).")
-            elif holders:
-                print(f"  Only named users hold Full control there: {', '.join(h.split(':', 1)[1] for h in holders)}.")
-        return
-    print("\nNote: could not read the target folder's permissions to check your Full control.")
+    print(
+        f"\nWARNING: you lack Full control on {target!r} (or the folder above it): PAW will not let you set "
+        "permissions there. See docs/permissions.md, or use --grant-access if you are a PAW administrator."
+    )
+    groups = [h.split(":", 1)[1] for h in holders if h.startswith("group:")]
+    if groups:
+        print(f"  Groups with Full control there: {', '.join(groups)}.")
+    elif holders:
+        print(f"  Only named users hold Full control there: {', '.join(h.split(':', 1)[1] for h in holders)}.")
 
 
 def main():
@@ -139,139 +106,119 @@ def main():
     config = envconfig.load(args.config)
     envconfig.use(config, args.env)
     naming = envconfig.naming(config)
-    if args.restore_permissions:
+    if args.restore_permissions or args.restore_deleted or args.restore_access:
         paw = connect()
-        failed = restore_permissions(paw, args.restore_permissions)
-        paw.logout()
-        print(f"Permissions restored from {args.restore_permissions}; {len(failed)} failed")
+        if args.restore_permissions:
+            failed = paw.packages.restore_permissions(args.restore_permissions)
+            print(f"Permissions restored from {args.restore_permissions}; {len(failed)} failed")
+        elif args.restore_deleted:
+            failed = paw.packages.restore_deleted(args.restore_deleted)
+            print(f"Recreated from {args.restore_deleted} (with new ids); {len(failed)} failed")
+        else:
+            failed = paw.packages.restore_access(args.restore_access, log=print)
+            print(f"{len(failed)} failed" + ("" if failed else "; all permissions put back"))
         for path in failed:
             print(f"  failed {path}")
-        return
-    if args.restore_deleted:
-        paw = connect()
-        failed = restore_deleted(paw, args.restore_deleted)
         paw.logout()
-        print(f"Recreated from {args.restore_deleted} (with new ids); {len(failed)} failed")
-        for path in failed:
-            print(f"  failed {path}")
-        return
-    if args.restore_access:
-        paw = connect()
-        failed = restore_access(paw, args.restore_access)
-        paw.logout()
-        print(f"{len(failed)} failed" + (f": {failed}" if failed else "; all permissions put back"))
         return
     if args.package is None:
         parser.error("the package directory is required")
-    manifest = load_manifest(args.package)
-    target = args.to or manifest["source_folder"]
-    rename = None if args.no_remap else (lambda n: naming.rename(n, args.env))
 
     paw = connect()
     databases = {d.name for d in paw.databases.get_all() if d.name}
     bases = {naming.split(n)[0] for n in databases}
     known = {naming.rename(b, env) for b in bases for env in config["environments"]}
-    where = f"{args.env} on {os.environ['PAW_HOST']}"
-    print(f"Planning {len(manifest['assets'])} assets from {args.package} into {target!r} ({where})")
-    principals = None
-    if args.permissions:
-        if "permissions" not in manifest:
-            raise SystemExit("this package has no permissions: export it again with --permissions")
-        principals = Principals.load(paw)
     try:
-        actions = plan_import(
-            paw,
+        plan = paw.packages.plan(
             args.package,
-            target,
-            rename,
-            known,
+            args.to,
+            rename=None if args.no_remap else naming.renamer(args.env),
+            known=known,
             overwrite=not args.keep_existing,
-            principals=principals,
+            permissions=args.permissions,
             permission_mode=args.permissions_mode,
             users=not args.groups_only,
             delete_missing=args.delete_missing,
+            grant_access=args.grant_access,
         )
-    except ValueError as e:
+    except (ValueError, PAWException) as e:
         raise SystemExit(f"Refused: {e}. Nothing written.") from None
+    where = f"{args.env} on {os.environ['PAW_HOST']}"
+    n_assets = sum(1 for a in plan.of_kind("create", "update", "skip", "error") if a.type != "permissions")
+    print(f"Planning {n_assets} assets from {args.package} into {plan.target!r} ({where})")
 
-    kinds = Counter(a.kind for a in actions)
-    moves = Counter((c.old_instance, c.new_instance) for a in actions for c in a.changes)
+    moves = Counter((c.old_instance, c.new_instance) for a in plan.actions for c in a.changes)
     missing = sorted({new for _, new in moves if new.lower() not in {d.lower() for d in databases}})
     DUMPS.mkdir(exist_ok=True)
     plan_file = DUMPS / f"import_plan_{args.env}.csv"
     with plan_file.open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(["action", "path", "type", "remapped", "left_as_is", "note", "missing_on_target"])
-        for a in actions:
+        for a in plan.actions:
             remapped = "; ".join(f"{c.path_str}: {c.old_instance}->{c.new_instance}" for c in a.changes)
             writer.writerow([a.kind, a.path, a.type, remapped, len(a.warnings), a.note, "; ".join(a.missing)])
 
-    print("\nPlan: " + ", ".join(f"{n} {k}" for k, n in kinds.most_common()))
+    print("\nPlan: " + ", ".join(f"{n} {k}" for k, n in Counter(plan.counts()).most_common()))
     for (old, new), n in moves.most_common(20):
         print(f"  {n:>5}  {old} -> {new}")
     if missing:
         print(f"\nWARNING: these target instances do not exist on this PAW: {', '.join(missing)}")
     if args.grant_access:
-        principals = principals or Principals.load(paw)
-        preview = TemporaryAccess(paw, principals, DUMPS / "unused.json", dry_run=True)
         print("\nAccess (--grant-access): folders and assets where you lack Full control now")
-        ensure_access_for_plan(preview, paw, target, actions)
-        print(f"  {len(preview.grants)} to grant (fewer if some inherit from those above)")
-    elif principals is not None and any(a.kind == "permissions" for a in actions):
-        warn_without_full_control(paw, principals, target)
-    absent = Counter(m for a in actions for m in a.missing)
-    if absent:
-        print(f"\nWARNING: {len(absent)} users/groups of the source are unknown on this PAW; their rights are skipped:")
-        for who, n in absent.most_common(15):
+        for path in plan.access_needed:
+            print(f"  would grant you Full control on {path}")
+        print(f"  {len(plan.access_needed)} to grant (fewer if some inherit from those above)")
+    elif plan.of_kind("permissions"):
+        warn_without_full_control(paw, plan.principals, plan.target)
+    if plan.missing_principals:
+        print(
+            f"\nWARNING: {len(plan.missing_principals)} users/groups of the source are unknown on this PAW; "
+            "their rights are skipped:"
+        )
+        for who, n in Counter(plan.missing_principals).most_common(15):
             print(f"  {n:>5}  {who}")
-    changes = [a for a in actions if a.kind == "permissions" and a.target_id]
-    if changes:
-        print(f"\nPermissions of {len(changes)} existing folders and assets change:")
-        for a in changes[:30]:
+    if plan.permission_changes:
+        print(f"\nPermissions of {len(plan.permission_changes)} existing folders and assets change:")
+        for a in plan.permission_changes[:30]:
             print(f"  {a.path}: {a.note}")
-    deletes = [a for a in actions if a.kind == "delete"]
     if args.delete_missing:
-        print(f"\n{len(deletes)} folders and assets of the target are not in the package and will be DELETED:")
-        for a in deletes:
+        print(f"\n{len(plan.deletes)} folders and assets of the target are not in the package and will be DELETED:")
+        for a in plan.deletes:
             print(f"  {a.type:10} {a.path}")
-        if len(deletes) > args.max_deletes:
+        if len(plan.deletes) > args.max_deletes:
             raise SystemExit(
-                f"Refused: {len(deletes)} deletions exceed --max-deletes {args.max_deletes}. Nothing written."
+                f"Refused: {len(plan.deletes)} deletions exceed --max-deletes {args.max_deletes}. Nothing written."
             )
-    kept = [a for a in actions if a.kind == "keep"]
-    if kept:
-        print(f"\n{len(kept)} assets of the target are not in the package and are kept:")
-        for a in kept[:30]:
+    if plan.kept:
+        print(f"\n{len(plan.kept)} assets of the target are not in the package and are kept:")
+        for a in plan.kept[:30]:
             print(f"  {a.path}: {a.note}")
-    for a in [a for a in actions if a.kind == "error"][:10]:
+    for a in plan.errors[:10]:
         print(f"  error  {a.path}: {a.note}")
     print(f"Details: {plan_file}")
 
-    if args.apply and args.grant_access and type(paw.rest.auth).__name__ != "SessionLogin":
-        raise SystemExit("--grant-access needs a session login (set PAW_USER). Nothing was written.")
-    if args.apply and args.permissions and type(paw.rest.auth).__name__ != "SessionLogin":
-        # PAW writes permissions only through its web UI's endpoint, which refuses OAuth tokens
-        raise SystemExit(
-            "--permissions --apply needs a session login (set PAW_USER): PAW refuses OAuth "
-            "tokens where permissions are written. Nothing was written."
-        )
     if not args.apply:
         print("\nDry run: nothing was written. Add --apply to import.")
         paw.logout()
         return
-    todo = [a for a in actions if a.kind in ("create-folder", "create", "update", "permissions", "delete")]
+    is_session = type(paw.rest.auth).__name__ == "SessionLogin"
+    if not is_session and (args.grant_access or plan.of_kind("permissions")):
+        raise SystemExit("Writing permissions needs a session login (set PAW_USER). Nothing was written.")
+    todo = plan.changes
     expected = "yes"
     is_prod = config["environments"][args.env].get("suffix", "") == ""
-    if is_prod and args.permissions and args.permissions_mode in ("replace", "align") and changes:
-        expected = args.env  # replacing permissions in production: type its name, not just yes
-    answer = input(f"\nWrite {len(todo)} changes to {target!r} on {args.env}? Type {expected} to continue: ")
+    if is_prod and args.permissions and args.permissions_mode in ("replace", "align") and plan.permission_changes:
+        expected = args.env  # changing existing permissions in production: type its name, not just yes
+    answer = input(f"\nWrite {len(todo)} changes to {plan.target!r} on {args.env}? Type {expected} to continue: ")
     if answer.strip().lower() != expected.lower():
         print("Cancelled, nothing was written.")
         paw.logout()
         return
-    if deletes:
-        answer = input(f"Also DELETE {len(deletes)} folders and assets listed above? Type delete {len(deletes)}: ")
-        if answer.strip().lower() != f"delete {len(deletes)}":
+    if plan.deletes:
+        answer = input(
+            f"Also DELETE {len(plan.deletes)} folders and assets listed above? Type delete {len(plan.deletes)}: "
+        )
+        if answer.strip().lower() != f"delete {len(plan.deletes)}":
             print("Cancelled, nothing was written.")
             paw.logout()
             return
@@ -281,42 +228,25 @@ def main():
         if i % 10 == 0:
             print(f"    {i}/{len(todo)} ... {action.path[-70:]}")
 
-    if args.grant_access:
-        access_file = DUMPS / f"access_backup_{datetime.now():%Y%m%d_%H%M%S}.json"
-        with TemporaryAccess(paw, principals, access_file) as access:
-            problem = ensure_access_for_plan(access, paw, target, todo)
-            if problem:
-                print(f"Stopped before importing: {problem}")
-                failed = todo
-            else:
-                failed = apply_import(
-                    paw, args.package, todo, rename, backup_dir=backup, progress=progress, access=access
-                )
-        if access_file.exists():
-            print(
-                f"ERROR: some permissions were not put back: retry with --env {args.env} --restore-access {access_file}"
-            )
-    else:
-        failed = apply_import(paw, args.package, todo, rename, backup_dir=backup, progress=progress)
-    wrong = verify_permissions(paw, todo)  # at the very end, after temporary access was put back
+    result = paw.packages.apply(plan, backup, max_deletes=args.max_deletes, progress=progress, log=print)
     paw.logout()
-    if wrong:
-        print(f"\nERROR: {len(wrong)} permission changes did not hold (read back at the end):")
-        for a in wrong[:30]:
-            print(f"  {a.path}: {a.note}")
-        failed = failed + [a for a in wrong if a not in failed]
-    print(f"\nDone: {len(todo) - len(failed)} written, {len(failed)} failed")
-    for a in failed[:20]:
+    print(f"\nDone: {result.written} written, {len(result.failed)} failed")
+    for a in result.failed[:20]:
         print(f"  {a.kind} {a.path}: {a.note}")
-    if kinds["update"] or deletes or any(a.kind == "permissions" and a.target_id for a in todo):
+    if result.not_held:
+        print(f"\nERROR: {len(result.not_held)} permission changes did not hold (read back at the end):")
+        for a in result.not_held[:30]:
+            print(f"  {a.path}: {a.note}")
+    if backup.exists():
         print(f"Previous versions saved in {backup}")
         if (backup / "deleted").exists():
             print(f"Recreate what was deleted (new ids) with: --env {args.env} --restore-deleted {backup}")
         if (backup / "permissions").exists():
             print(f"Undo permission changes with: --env {args.env} --restore-permissions {backup}")
-
-    if (args.grant_access and access_file.exists()) or failed:
-        raise SystemExit(1)  # something did not hold: details above
+    if result.access_file:
+        print(f"ERROR: some permissions were not put back: --env {args.env} --restore-access {result.access_file}")
+    if not result.ok:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

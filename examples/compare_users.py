@@ -65,6 +65,7 @@ from pypaw.usersync import (
     save_snapshot,
     suggest_rules,
     suggestions_to_rules,
+    tm1_services,
 )
 
 
@@ -108,10 +109,10 @@ def main():
         print(f"Loaded {args.snapshot}: {len(tm1_side.users)} TM1 users, {len(paw_all)} PAW users")
     else:
         paw = connect()
-        names = paw.databases.get_all_names() if args.all_tm1 else args.tm1
-        print(f"Reading {len(names)} TM1 databases")
+        services = tm1_services(paw, None if args.all_tm1 else args.tm1)
+        print(f"Reading {len(services)} TM1 databases")
         tm1_side = read_tm1(
-            {db: (lambda db=db: paw.tm1(db)) for db in names},
+            services,
             rules,
             on_error=lambda db, e: print(f"  cannot read {db}: {type(e).__name__}"),
         )

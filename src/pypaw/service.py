@@ -67,6 +67,9 @@ class PAWService:
         self.databases = DatabaseService(self._rest)
         self.users = UserService(self._rest)
         self.groups = GroupService(self._rest)
+        from pypaw.packages import PackageService  # local: packages builds on the services above
+
+        self.packages = PackageService(self)
 
     @staticmethod
     def _build_auth(address, ssl, verify, client_id, client_secret, redirect_uri, token_cache, access_token, api_key):

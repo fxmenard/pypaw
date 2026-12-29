@@ -71,7 +71,7 @@ def main():
     print("1. folder before")
     show(paw, principals, folder_id, "folder before")
     sub = None
-    with TemporaryAccess(paw, principals, Path("dumps") / f"access_backup_probe_{stamp}.json") as access:
+    with TemporaryAccess(paw, principals, Path("dumps") / f"access_backup_probe_{stamp}.json", log=print) as access:
         print("2. grant on the folder")
         access.ensure(folder_id, folder)
         show(paw, principals, folder_id, "folder granted")
@@ -96,7 +96,9 @@ def main():
     show(paw, principals, sub_id, "sub after folder restored")
 
     print("6. clean up")
-    with TemporaryAccess(paw, principals, Path("dumps") / f"access_backup_probe_{stamp}_cleanup.json") as access:
+    with TemporaryAccess(
+        paw, principals, Path("dumps") / f"access_backup_probe_{stamp}_cleanup.json", log=print
+    ) as access:
         access.ensure(folder_id, folder)
         try:
             paw.content.delete(sub_id)

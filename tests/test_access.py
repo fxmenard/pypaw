@@ -102,3 +102,20 @@ def test_ensure_chain_grants_each_level_that_cuts_inheritance(tmp_path):
         granted = ensure_chain(access, [("top", "shared/T"), ("sub", "shared/T/S"), ("book", "shared/T/S/B")])
         assert granted == ["shared/T", "shared/T/S", "shared/T/S/B"]
     assert all(content.docs[k] == closed for k in ("top", "sub", "book"))
+
+
+def test_ensure_path_grants_each_level_that_needs_it(tmp_path, monkeypatch):
+    import pypaw.package
+
+    closed = {"inherit": False, "permissions": [{"group": GROUP, "permissions": ["list"]}]}
+    inherits = {"inherit": True, "permissions": []}
+    docs = {"a": dict(closed), "b": dict(inherits), "c": dict(closed)}
+    content = Content(json.loads(json.dumps(docs)), {"a": closed, "b": closed, "c": closed})
+    ids = {"shared/A": "a", "shared/A/B": "b", "shared/A/B/C": "c"}
+    monkeypatch.setattr(pypaw.package, "resolve_folder_id", lambda paw, path: ids.get(path))
+    with TemporaryAccess(Paw(content), principals(), tmp_path / "b.json") as access:
+        granted = access.ensure_path("/shared/A/B/C")
+        # B inherits from A once A is granted; C cuts inheritance and needs its own grant
+        content.effective["b"] = content.docs["a"]
+        assert granted[0] == "shared/A" and "shared/A/B/C" in granted
+    assert content.docs["a"] == closed and content.docs["c"] == closed

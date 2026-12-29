@@ -78,7 +78,7 @@ with PAWService(
     "paw.mycompany.com",
     client_id="...",
     client_secret="...",
-    token_cache="~/.pypaw/token.json",   # optional: sign in once, reuse afterwards
+    token_cache="~/.pypaw/token.json",  # optional: sign in once, reuse afterwards
 ) as paw:
     for book in paw.content.get_books("shared/Finance", recursive=True):
         print(book.name, book.id)
@@ -107,7 +107,7 @@ PAWService("eu-central-1.planninganalytics.saas.ibm.com", api_key="...", tenant=
 ```python
 # Content
 folder = paw.content.create_folder("Reports 2027", "shared/Finance")
-spec = paw.content.get_content(book.id)          # the book's full JSON specification
+spec = paw.content.get_content(book.id)  # the book's full JSON specification
 paw.content.delete_by_path("shared/Finance/Old report")
 
 # Databases
@@ -122,6 +122,47 @@ admins = paw.groups.get_users("ADMIN")
 tm1 = paw.tm1("Planning Sample")
 df = tm1.cells.execute_mdx_dataframe("SELECT ... FROM [Sales]")
 ```
+
+### Asset packages between environments
+
+Export a folder with its permissions, then import it into another PAW: look at the plan
+first, then apply it. Nothing is written by `plan()`; `apply()` backs up what it replaces,
+reads every permission back at the end, and returns a result instead of printing.
+
+```python
+from pypaw.remap import InstanceNaming
+
+source.packages.export("shared/Sales", "packages/Sales", permissions=True)
+
+naming = InstanceNaming({"DEV": "DEV", "QAL": "QAL", "PROD": ""})
+plan = target.packages.plan(
+    "packages/Sales",  # imported where it came from, or give target_folder
+    rename=naming.renamer("QAL"),  # SALESDEV -> SALESQAL in the assets
+    permissions=True,  # align rights on the package's (default mode "align")
+    delete_missing=False,  # True: also delete what the package does not have
+    grant_access=False,  # True: a PAW admin takes Full control where needed
+)
+print(plan.counts(), [a.path for a in plan.permission_changes], plan.missing_principals)
+result = target.packages.apply(plan, backup_dir="backups/sales")
+if not result.ok:  # failed writes, or rights that did not hold
+    print(result.failed, result.not_held)
+target.packages.restore_permissions("backups/sales")  # undo, if needed
+```
+
+Temporary access can also be used on its own. Permissions are saved to a file before
+any change and put back on exit, even after an error:
+
+```python
+from pypaw import TemporaryAccess
+from pypaw.permissions import Principals
+
+with TemporaryAccess(paw, Principals.load(paw), "backups/access.json") as access:
+    access.ensure_path("shared/Finance/Closed folder")  # Full control on each level that needs it
+    spec = paw.content.get_content(asset_id)
+```
+
+The scripts in [examples/](examples/) (`package_export.py`, `package_import.py`) wrap these
+calls with a command line, a dry run and confirmations.
 
 ## Design
 
