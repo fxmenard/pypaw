@@ -152,6 +152,7 @@ class PawUser:
     name: Optional[str] = None
     state: Optional[str] = None
     groups: Set[str] = field(default_factory=set)  # PAW group names
+    last_login: Optional[str] = None
 
 
 @dataclass
@@ -203,7 +204,7 @@ def read_paw(paw: Any, rules: SyncRules, group_names: Optional[Iterable[str]] = 
     for user in paw.users.get_all():
         key = rules.login(user.login_id or "")
         if key and key not in rules.ignore_users:
-            users[key] = PawUser(key, user.name, user.state)
+            users[key] = PawUser(key, user.name, user.state, last_login=user.last_login)
     wanted = {g.lower() for g in group_names} if group_names is not None else None
     for group in paw.groups.get_all():
         if not group.name or (wanted is not None and group.name.lower() not in wanted):
@@ -501,7 +502,10 @@ def save_snapshot(tm1: Tm1Side, paw: Dict[str, PawUser], path: Any) -> None:
                 for k, u in tm1.users.items()
             },
         },
-        "paw": {k: {"name": u.name, "state": u.state, "groups": sorted(u.groups)} for k, u in paw.items()},
+        "paw": {
+            k: {"name": u.name, "state": u.state, "groups": sorted(u.groups), "last_login": u.last_login}
+            for k, u in paw.items()
+        },
     }
     Path(path).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
@@ -514,7 +518,7 @@ def load_snapshot(path: Any) -> Tuple[Tm1Side, Dict[str, PawUser]]:
     side = Tm1Side(read=data["tm1"]["read"], failed=data["tm1"]["failed"])
     for key, u in data["tm1"]["users"].items():
         side.users[key] = Tm1User(key, set(u["names"]), {tuple(g) for g in u["groups"]}, set(u["instances"]))
-    paw = {k: PawUser(k, u["name"], u["state"], set(u["groups"])) for k, u in data["paw"].items()}
+    paw = {k: PawUser(k, u["name"], u["state"], set(u["groups"]), u.get("last_login")) for k, u in data["paw"].items()}
     return side, paw
 
 
