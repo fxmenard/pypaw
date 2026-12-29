@@ -163,3 +163,14 @@ def test_group_filter_leaves_out_personal_groups_and_excluded_databases():
     assert sorted(filt.personal_groups) == [("Sales", "Collector_JDOE"), ("Sales", "JDOE")]
     assert filt.excluded_groups == [("SalesArchive", "Collector_EMEA")]
     assert "old" in tm1.users  # still in the reference of who exists
+
+
+def test_protected_paw_groups_are_never_managed():
+    rules = SyncRules.from_dict(
+        {"protected_groups": ["admin"], "rules": [{"tm1": "Ops", "paw": ["Ops - Edit", "Functional Admin"]}]}
+    )
+    assert rules.managed_paw_groups() == {"ops - edit"}
+    tm1 = read_tm1({"X": tm1_service([tm1_user("amy", ["Ops"])])}, rules)
+    paw = read_paw(fake_paw([User(id="1", login_id="amy")], [], {}), rules)
+    [row] = compare(tm1, paw, rules)
+    assert row.missing_groups == ["Ops - Edit"]

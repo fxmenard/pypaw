@@ -58,6 +58,7 @@ class SyncRules:
         {
           "strip_domain": true,
           "ignore_users": ["admin"],
+          "protected_groups": ["admin"],
           "rules": [
             {"tm1": "Planners", "paw": "Planning - Edit"},
             {"tm1": "Readers", "instance": "Sales", "paw": "Sales - View"},
@@ -65,13 +66,20 @@ class SyncRules:
           ]
         }
 
-    ``paw`` may also be a list of PAW groups. ``strip_domain`` compares
+    ``paw`` may also be a list of PAW groups. ``protected_groups`` (regexes) names PAW
+    groups the sync never compares nor changes, whatever the rules say: administrator
+    groups kept by hand. ``strip_domain`` compares
     ``DOMAIN\\login`` and ``login@domain`` as ``login``.
     """
 
     rules: List[Rule] = field(default_factory=list)
     strip_domain: bool = True
     ignore_users: Set[str] = field(default_factory=set)
+    #: regexes on PAW group names the sync never touches (admin groups kept by hand)
+    protected_groups: List[str] = field(default_factory=list)
+
+    def protected(self, paw_group: str) -> bool:
+        return any(re.search(p, paw_group, re.IGNORECASE) for p in self.protected_groups)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "SyncRules":
@@ -86,7 +94,12 @@ class SyncRules:
             rules.extend(Rule(p, tm1) for p in ([paw] if isinstance(paw, str) else paw))
         for item in data.get("group_patterns") or []:
             rules.append(Rule(item["paw"], pattern=re.compile(item["tm1"], re.IGNORECASE)))
-        return cls(rules, bool(data.get("strip_domain", True)), {u.lower() for u in data.get("ignore_users") or []})
+        return cls(
+            rules,
+            bool(data.get("strip_domain", True)),
+            {u.lower() for u in data.get("ignore_users") or []},
+            list(data.get("protected_groups") or []),
+        )
 
     def login(self, name: str) -> str:
         """The key a user is compared by: lower case, without domain if asked."""
@@ -112,7 +125,7 @@ class SyncRules:
         managed = {r.paw.lower() for r in self.rules if r.tm1 is not None}
         for instance, group in seen:
             managed.update(g.lower() for g in self.paw_groups_for(instance, group))
-        return managed
+        return {g for g in managed if not self.protected(g)}
 
 
 @dataclass
@@ -215,7 +228,7 @@ def compare(tm1: Tm1Side, paw: Dict[str, PawUser], rules: SyncRules) -> List[Dif
         if p is None:
             rows.append(Difference(key, "only in TM1", instances=sorted(t.instances)))
             continue
-        should = {g.lower(): g for i, tg in t.groups for g in rules.paw_groups_for(i, tg)}
+        should = {g.lower(): g for i, tg in t.groups for g in rules.paw_groups_for(i, tg) if g.lower() in managed}
         has = {g.lower(): g for g in p.groups if g.lower() in managed}
         missing = sorted(should[g] for g in set(should) - set(has))
         extra = sorted(has[g] for g in set(has) - set(should))

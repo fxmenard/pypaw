@@ -1,6 +1,7 @@
 {
   "strip_domain": true,
   "ignore_users": ["admin", "svc_automation"],
+  "protected_groups": ["admin"],
   "rules": [
     {"tm1": "Planners", "paw": "Planning - Edit"},
     {"tm1": "Controllers", "paw": ["Finance - Edit", "Finance - View"]},
