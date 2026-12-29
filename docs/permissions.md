@@ -118,6 +118,10 @@ Status:
   cut inheritance, and was refused again once the exact permissions were put back.
   Checked with `examples/test_grant_existing.py` (`--check` lists, read only, any entry
   left in your name).
+- **[Observed]** `package_export.py --grant-access` on such a folder: every asset read
+  (17 assets, 6 folders), 4 folders opened and put back, nothing left in the account's
+  name afterwards.
+- **[Untested]** `package_import.py --grant-access` into a closed folder.
 
 ## What pypaw does with permissions
 
