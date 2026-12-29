@@ -78,6 +78,20 @@ def can_read(paw, asset):
         return False
 
 
+def _same_or_equal(a, b):
+    if isinstance(a, dict) and isinstance(b, dict):
+        return _same(a, b)
+    return a == b
+
+
+def mine_in(document, my_id):
+    return [
+        e.get("permissions")
+        for e in (document or {}).get("permissions", [])
+        if e.get("user") == my_id and e.get("permissions")
+    ]
+
+
 def children_permissions(paw, children):
     out = {}
     for child in children or []:
@@ -95,9 +109,13 @@ def main():
     parser.add_argument("--config", type=Path, default=Path("environments.json"))
     parser.add_argument("--allow-prod", action="store_true", help="accept a production environment")
     parser.add_argument("--restore", type=Path, metavar="FILE", help="put back permissions saved by a cut-short run")
+    parser.add_argument(
+        "--check", action="store_true", help="read only: list any entry in your name in the folder, down three levels"
+    )
     args = parser.parse_args()
     config = envconfig.load(args.config)
-    if config["environments"][args.env].get("suffix", "") == "" and not args.allow_prod and not args.restore:
+    is_prod = config["environments"][args.env].get("suffix", "") == ""
+    if is_prod and not args.allow_prod and not (args.restore or args.check):
         raise SystemExit(f"{args.env} is a production environment: use a test one, or pass --allow-prod.")
     envconfig.use(config, args.env)
 
@@ -116,6 +134,28 @@ def main():
     if not folder_id:
         raise SystemExit("Give a folder below a top-level folder.")
     principals = Principals.load(paw)
+    if args.check:
+        my_id = principals.user_id_for(paw.users.get_current().id)
+        found = 0
+
+        def visit(asset_id, path, depth):
+            nonlocal found
+            rights = mine_in(paw.content.get_permissions(asset_id), my_id)
+            if rights:
+                found += 1
+                print(f"  entry in your name: {path}: {rights}")
+            if depth < 3:
+                kids, _ = try_list(paw, asset_id)
+                for kid in kids or []:
+                    if kid.is_folder:
+                        visit(kid.id, f"{path}/{kid.name}", depth + 1)
+                    elif mine_in(paw.content.get_permissions(kid.id), my_id):
+                        found += 1
+                        print(f"  entry in your name: {path}/{kid.name}")
+
+        visit(folder_id, folder, 0)
+        print(f"{found} entries in your name found." + ("" if found else " Nothing left behind."))
+        return
     backup = DUMPS / f"access_backup_test_{time.strftime('%Y%m%d-%H%M%S')}.json"
     access = TemporaryAccess(paw, principals, backup)
 
@@ -132,6 +172,12 @@ def main():
         raise SystemExit("  No asset found down to three levels: pick another folder. Nothing changed.")
     print(f"  asset {chain[-1][1]!r} ({asset.type}): {'read refused' if refused_before else 'read OK'}")
     originals = {level_id: paw.content.get_permissions(level_id) for level_id, _ in chain}
+    before_children = children_permissions(paw, children)
+    snapshot = DUMPS / f"access_snapshot_test_{time.strftime('%Y%m%d-%H%M%S')}.json"
+    DUMPS.mkdir(exist_ok=True)
+    snapshot.write_text(
+        json.dumps({"folder": original, "chain": originals, "children": before_children}, indent=1), encoding="utf-8"
+    )
     preview = TemporaryAccess(paw, principals, backup, dry_run=True, log=lambda m: None)
     print("  levels from the folder down to that asset:")
     for level_id, level_path in chain:
@@ -164,8 +210,7 @@ def main():
             print(f"  {during_count} children visible (before: {before_count})")
             read_during = can_read(paw, asset)
             check("you can read the asset", read_during)
-            during = children_permissions(paw, children)
-            print(f"  {len(during)} children; their permissions noted")
+            during = True
         print(f"\n3. putting back (saved in {backup})")
     check("folder permissions identical to before", _same(paw.content.get_permissions(folder_id), original))
     for level_id, level_path in chain[1:]:
@@ -175,9 +220,9 @@ def main():
     print(f"  asset after: {'read OK' if read_after else 'read refused'}")
     if "during" in locals():
         after = children_permissions(paw, children)
-        check(
-            "children kept their permissions", json.dumps(after, sort_keys=True) == json.dumps(during, sort_keys=True)
-        )
+        names = {c.id: c.name for c in children or []}
+        changed = [names.get(i, i) for i in before_children if not _same_or_equal(after.get(i), before_children[i])]
+        check("children identical to before the grant", not changed, f"changed: {changed}" if changed else "")
     listed, why = try_list(paw, folder_id)
     after_count = len(listed) if listed is not None else None
     print(f"  listing after: {'refused ' + why if listed is None else f'{after_count} children visible'}")
@@ -194,6 +239,10 @@ def main():
             print("\nNOT CONCLUSIVE: you could already read the asset before the grant.")
 
     failed = [label for label, ok in results if not ok]
+    if failed:
+        print(f"\nPermissions as they were before the test are kept in {snapshot}")
+    else:
+        snapshot.unlink()
     print(f"\n{len(results) - len(failed)} of {len(results)} checks passed" + (f"; failed: {failed}" if failed else ""))
 
 
