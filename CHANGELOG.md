@@ -21,9 +21,10 @@ All notable changes to this project are documented here. The format follows
   members groups share, weighing specificity (lift), leaving out groups most users are
   in and folding scopes into pattern rules; `explain_paw_groups` gives, per PAW group,
   the few TM1 groups whose union reproduces its members. `role_families` folds TM1 groups sharing a prefix (a role) into pattern rules towards
-  global PAW groups, reused when members match or proposed as new. `save_snapshot` /
+  global PAW groups, reused when members match or proposed as new. `GroupFilter` leaves personal groups (named after one user) and excluded databases
+  (archives) out of drafted rules, their users still counting as present. `save_snapshot` /
   `load_snapshot` keep what was read. `examples/compare_users.py` (`--all-tm1`,
-  `--families`, `--suggest`, `--explain`, `--snapshot`).
+  `--families`, `--exclude-instances`, `--suggest`, `--explain`, `--snapshot`).
 - README badges: CI, PyPI version, Python versions; a compatibility table of what was
   run against a live PAW, per login mode; how pypaw relates to TM1py.
 - `OAuthAuthorizationCode(interactive=False)` / `PAWService(..., interactive=False)`:

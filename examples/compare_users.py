@@ -27,8 +27,8 @@ far more often than other users (lift). PAW groups most users are in, and TM1 gr
 too small to judge, are listed apart; "patterns" proposes one rule for TM1 groups that
 differ only by a scope (X_EMEA, X_APAC -> ^X_.*$). Review it, then use it as --rules.
 
---families folds TM1 groups that share a prefix (a role: FPA_Report_EMEA, FPA_Report_APAC
--> FPA_Report_) into one pattern rule towards a global PAW group: an existing one whose
+--families folds TM1 groups that share a prefix (a role: FIN_Report_EMEA, FIN_Report_APAC
+-> FIN_Report_) into one pattern rule towards a global PAW group: an existing one whose
 members match (reuse), otherwise a new name to choose (marked "new"). One-word upper-case
 prefixes (GEO_, BRAND_) usually name a data scope and are listed apart. It writes
 dumps/user_rules_families_<env>.json.
@@ -52,6 +52,7 @@ import envconfig
 from connect import connect
 
 from pypaw.usersync import (
+    GroupFilter,
     SyncRules,
     compare,
     explain_paw_groups,
@@ -79,6 +80,14 @@ def main():
     parser.add_argument(
         "--families", action="store_true", help="fold TM1 groups into roles and draft global PAW groups"
     )
+    parser.add_argument(
+        "--exclude-instances",
+        nargs="+",
+        default=[],
+        metavar="REGEX",
+        help="databases whose groups must not shape rules (their users still count), e.g. archive",
+    )
+    parser.add_argument("--keep-personal", action="store_true", help="keep groups named after one user")
     parser.add_argument("--min-score", type=float, default=0.8, help="for --suggest (default 0.8)")
     parser.add_argument("--min-lift", type=float, default=2.0, help="for --suggest (default 2)")
     parser.add_argument("--env", help="environment named in environments.json (sets PAW_HOST)")
@@ -112,8 +121,10 @@ def main():
         save_snapshot(tm1_side, paw_all, snapshot)
         print(f"Saved {snapshot} (reuse it with --snapshot; it holds logins, keep it private)")
 
+    filt = GroupFilter(exclude_instances=args.exclude_instances, personal=not args.keep_personal)
+
     if args.explain:
-        rows = explain_paw_groups(tm1_side, paw_all)
+        rows = explain_paw_groups(tm1_side, paw_all, filt=filt)
         out = Path("dumps") / f"paw_groups_explained_{env}.csv"
         with out.open("w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
@@ -131,11 +142,14 @@ def main():
         print(f"\nDetails: {out}\nRules: {draft}")
 
     if args.families:
-        families, alone = role_families(tm1_side, paw_all)
+        families, alone = role_families(tm1_side, paw_all, filt=filt)
         draft = families_to_rules(families)
+        draft["personal_groups"] = [f"{i}:{g}" for i, g in filt.personal_groups]
+        draft["excluded_groups"] = len(filt.excluded_groups)
         out = Path("dumps") / f"user_rules_families_{env}.json"
         out.write_text(json.dumps(draft, indent=1, ensure_ascii=False), encoding="utf-8")
         print(f"\n{len(families)} families of TM1 groups, {len(alone)} groups in none")
+        print(f"Left out: {len(filt.personal_groups)} personal groups, {len(filt.excluded_groups)} from excluded DBs")
         print(f"{'groups':>6} {'users':>6}  {'kind':10} {'prefix':30} PAW group")
         for f in families:
             if f.scope_only:
@@ -143,12 +157,13 @@ def main():
             elif f.best_paw_group and f.best_overlap >= 0.7:
                 kind, target = "reuse", f"{f.best_paw_group} ({f.best_overlap:.0%})"
             else:
-                kind, target = "new", f.suggested_name
+                closest = f" (closest: {f.best_paw_group} {f.best_overlap:.0%})" if f.best_paw_group else ""
+                kind, target = "new", f.suggested_name + closest
             print(f"{len(f.groups):6} {len(f.members):6}  {kind:10} {f.prefix:30} {target}")
         print(f"\nDraft: {out}  (rename the new groups, drop what is not a role)")
 
     if args.suggest:
-        found = suggest_rules(tm1_side, paw_all, min_score=args.min_score, min_lift=args.min_lift)
+        found = suggest_rules(tm1_side, paw_all, min_score=args.min_score, min_lift=args.min_lift, filt=filt)
         draft = suggestions_to_rules(found)
         out = Path("dumps") / f"user_rules_draft_{env}.json"
         out.write_text(json.dumps(draft, indent=1, ensure_ascii=False), encoding="utf-8")

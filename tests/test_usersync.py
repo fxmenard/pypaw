@@ -139,3 +139,27 @@ def test_role_families_fold_scopes_and_propose_groups():
     assert collector["new"] and collector["paw"] == "Collector"
     assert [s["prefix"] for s in draft["scope_only"]] == ["GEO_"]
     assert SyncRules.from_dict(draft).paw_groups_for("Other", "FIN_Report_LATAM") == ["fin_report"]
+
+
+def test_group_filter_leaves_out_personal_groups_and_excluded_databases():
+    from pypaw.usersync import GroupFilter, group_members
+
+    tm1 = read_tm1(
+        {
+            "Sales": tm1_service(
+                [
+                    tm1_user("jdoe", ["JDOE", "Collector_JDOE", "Collector_EMEA"]),
+                    tm1_user("amy", ["Collector_EMEA", "IND_01"]),
+                    tm1_user("bob", ["IND_01"]),
+                ]
+            ),
+            "SalesArchive": tm1_service([tm1_user("old", ["Collector_EMEA"])]),
+        },
+        SyncRules(),
+    )
+    filt = GroupFilter(exclude_instances=["archive$"])
+    members = group_members(tm1, filt=filt)
+    assert set(members) == {("Sales", "Collector_EMEA"), ("Sales", "IND_01")}
+    assert sorted(filt.personal_groups) == [("Sales", "Collector_JDOE"), ("Sales", "JDOE")]
+    assert filt.excluded_groups == [("SalesArchive", "Collector_EMEA")]
+    assert "old" in tm1.users  # still in the reference of who exists

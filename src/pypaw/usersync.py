@@ -25,6 +25,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Pattern, Set, Tuple
 
+_SEPARATORS = re.compile(r"[_\- ]")
+
 #: TM1's own groups, only mapped when a rule names them exactly
 TM1_BUILTIN_GROUPS = {"admin", "dataadmin", "securityadmin", "operationsadmin", "everyone"}
 
@@ -226,6 +228,59 @@ def compare(tm1: Tm1Side, paw: Dict[str, PawUser], rules: SyncRules) -> List[Dif
 
 
 @dataclass
+class GroupFilter:
+    """TM1 groups left out when drafting rules (never from the reference of who exists).
+
+    ``exclude_instances``: regexes on database names (archives, sandboxes) whose groups
+    should not shape rules; their users still count as present. ``personal``: leave out
+    groups named after one user (``JDOE``, ``Collector_JDOE`` with that user among at
+    most ``personal_max_members`` members): they say nothing about a role.
+    """
+
+    exclude_instances: List[str] = field(default_factory=list)
+    personal: bool = True
+    personal_max_members: int = 2
+    personal_groups: List[Tuple[str, str]] = field(default_factory=list)  # filled by group_members
+    excluded_groups: List[Tuple[str, str]] = field(default_factory=list)
+
+    def instance_excluded(self, instance: str) -> bool:
+        return any(re.search(p, instance, re.IGNORECASE) for p in self.exclude_instances)
+
+
+def group_members(
+    tm1: Tm1Side, known: Optional[Iterable[str]] = None, filt: Optional[GroupFilter] = None
+) -> Dict[Tuple[str, str], Set[str]]:
+    """``{(database, TM1 group): logins}`` used to draft rules: built-in groups out, and
+    what ``filt`` excludes (recorded in it). ``known``: keep only these logins."""
+    keep = set(known) if known is not None else None
+    members: Dict[Tuple[str, str], Set[str]] = {}
+    for user in tm1.users.values():
+        for pair in user.groups:
+            if pair[1].lower() not in TM1_BUILTIN_GROUPS:
+                members.setdefault(pair, set()).add(user.login)
+    if filt is None:
+        filt = GroupFilter(personal=False)
+    logins = set(tm1.users) | (keep or set())
+    filt.personal_groups, filt.excluded_groups = [], []
+    result = {}
+    for pair, who in sorted(members.items()):
+        if filt.instance_excluded(pair[0]):
+            filt.excluded_groups.append(pair)
+            continue
+        name = pair[1].strip().lower()
+        last = _SEPARATORS.split(name)[-1]
+        if filt.personal and (
+            name in logins or (last in logins and last in who and len(who) <= filt.personal_max_members)
+        ):
+            filt.personal_groups.append(pair)
+            continue
+        who = who & keep if keep is not None else who
+        if who:
+            result[pair] = who
+    return result
+
+
+@dataclass
 class Suggestion:
     instance: str
     tm1_group: str
@@ -263,6 +318,7 @@ def suggest_rules(
     min_lift: float = 2.0,
     min_size: int = 3,
     broad_share: float = 0.5,
+    filt: Optional[GroupFilter] = None,
 ) -> Suggestions:
     """Draft TM1 -> PAW group rules from shared members. A draft to review, not to apply.
 
@@ -273,13 +329,8 @@ def suggest_rules(
     groups under ``min_size`` members are listed in ``too_small`` instead: with so few
     people any overlap may be chance.
     """
-    tm1_members: Dict[Tuple[str, str], Set[str]] = {}
-    for user in tm1.users.values():
-        if user.login not in paw:
-            continue  # only users both sides know say anything about the mapping
-        for pair in user.groups:
-            if pair[1].lower() not in TM1_BUILTIN_GROUPS:
-                tm1_members.setdefault(pair, set()).add(user.login)
+    # only users both sides know say anything about the mapping
+    tm1_members = group_members(tm1, paw, filt)
     paw_members: Dict[str, Set[str]] = {}
     for user in paw.values():
         for group in user.groups:
@@ -372,7 +423,12 @@ class Explanation:
 
 
 def explain_paw_groups(
-    tm1: Tm1Side, paw: Dict[str, PawUser], min_precision: float = 0.8, max_terms: int = 10, min_gain: int = 1
+    tm1: Tm1Side,
+    paw: Dict[str, PawUser],
+    min_precision: float = 0.8,
+    max_terms: int = 10,
+    min_gain: int = 1,
+    filt: Optional[GroupFilter] = None,
 ) -> List[Explanation]:
     """For each PAW group, the few TM1 groups whose union best reproduces its members.
 
@@ -382,12 +438,7 @@ def explain_paw_groups(
     members or ``max_terms`` are picked. One row per PAW group, worst coverage first:
     groups TM1 explains poorly are where the mapping needs a human.
     """
-    tm1_members: Dict[Tuple[str, str], Set[str]] = {}
-    for user in tm1.users.values():
-        if user.login in paw:
-            for pair in user.groups:
-                if pair[1].lower() not in TM1_BUILTIN_GROUPS:
-                    tm1_members.setdefault(pair, set()).add(user.login)
+    tm1_members = group_members(tm1, paw, filt)
     paw_members: Dict[str, Set[str]] = {}
     for user in paw.values():
         for group in user.groups:
@@ -454,9 +505,6 @@ def load_snapshot(path: Any) -> Tuple[Tm1Side, Dict[str, PawUser]]:
     return side, paw
 
 
-_SEPARATORS = re.compile(r"[_\- ]")
-
-
 @dataclass
 class Family:
     """TM1 groups sharing a name prefix (a role) and differing by the rest (a scope)."""
@@ -487,26 +535,27 @@ class Family:
 
 
 def role_families(
-    tm1: Tm1Side, paw: Optional[Dict[str, PawUser]] = None, min_groups: int = 3
+    tm1: Tm1Side,
+    paw: Optional[Dict[str, PawUser]] = None,
+    min_groups: int = 3,
+    filt: Optional[GroupFilter] = None,
 ) -> Tuple[List[Family], List[Tuple[str, str]]]:
-    """Group TM1 group names by prefix: ``FPA_Report_EMEA``, ``FPA_Report_APAC``, ... give
-    the family ``FPA_Report_`` (the role) with scopes EMEA, APAC. Names are compared
+    """Group TM1 group names by prefix: ``FIN_Report_EMEA``, ``FIN_Report_APAC``, ... give
+    the family ``FIN_Report_`` (the role) with scopes EMEA, APAC. Names are compared
     case-insensitively; a name joins the longest prefix (cut at ``_``, ``-`` or space)
     shared by at least ``min_groups`` names. Returns the families, largest first, and
     the groups in no family. With ``paw``, each family also gets the existing PAW group
     whose members are closest to its own (to reuse rather than create).
     """
+    members = group_members(tm1, None, filt)
     names: Dict[str, Set[Tuple[str, str]]] = {}
-    members: Dict[Tuple[str, str], Set[str]] = {}
-    for user in tm1.users.values():
-        for pair in user.groups:
-            if pair[1].lower() not in TM1_BUILTIN_GROUPS:
-                names.setdefault(pair[1], set()).add(pair)
-                members.setdefault(pair, set()).add(user.login)
+    for pair in members:
+        names.setdefault(pair[1], set()).add(pair)
 
     def prefixes(name: str) -> List[str]:
         cuts = [m.end() for m in _SEPARATORS.finditer(name) if m.end() < len(name)]
-        return [name[:c] for c in reversed(cuts)]  # longest first
+        # a prefix needs a word in it: "_", "-" alone are no role
+        return [name[:c] for c in reversed(cuts) if any(ch.isalnum() for ch in name[:c])]  # longest first
 
     counts: Dict[str, int] = {}
     for name in names:
