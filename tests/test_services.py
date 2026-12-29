@@ -271,3 +271,16 @@ def test_unreadable_listing_is_an_error_not_an_empty_folder(paw):
         paw.content.get_children_by_id("f1")
     responses.get(f"{API}/content/assets('f2')/assets", json={"value": []})
     assert paw.content.get_children_by_id("f2") == []
+
+
+@responses.activate
+def test_set_permissions_fails_when_paw_lists_the_group_without_its_rights(paw):
+    url = f"{API}/content/assets('7')/permissions"
+    responses.get(url, json={"permissions": [{"group": "g", "permissions": []}], "inherit": False})
+    responses.patch(f"{ROOT}/neo/idvisualizations/c/v2/bulkpermissions", json={})
+    try:
+        paw.content.set_permissions("7", {"permissions": [{"group": "g", "permissions": ["open"]}], "inherit": False})
+    except Exception as e:  # noqa: BLE001
+        assert "kept 0 of 1" in str(e)
+    else:
+        raise AssertionError("expected a failure")

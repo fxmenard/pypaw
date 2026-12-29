@@ -164,13 +164,28 @@ class ContentService(ObjectService):
                     401,
                 ) from e
             raise
-        kept = self.get_permissions(asset_id)
-        stored = {(k, e[k]) for e in (kept or {}).get("permissions", []) for k in ("user", "group") if k in e}
-        if wanted - stored:
+        kept = self.get_permissions(asset_id) or {}
+        # PAW lists every principal; only entries with the rights sent count as kept
+        sent = {
+            (k, e[k]): frozenset(e.get("permissions") or [])
+            for e in permissions.get("permissions", [])
+            for k in ("user", "group")
+            if k in e
+        }
+        stored = {
+            (k, e[k]): frozenset(e.get("permissions") or [])
+            for e in kept.get("permissions", [])
+            for k in ("user", "group")
+            if k in e
+        }
+        lost = [key for key, rights in sent.items() if rights and stored.get(key) != rights]
+        if lost:
             raise PAWRestException(
-                f"PAW accepted the permissions but kept {len(wanted & stored)} of {len(wanted)} entries",
+                f"PAW accepted the permissions but kept {len(sent) - len(lost)} of {len(sent)} entries as sent",
                 409,
             )
+        if bool(kept.get("inherit", True)) != bool(permissions.get("inherit", True)):
+            raise PAWRestException("PAW accepted the permissions but did not keep the inheritance setting", 409)
 
     def _write(self, method: str, api_path: str, legacy_path: str, body: dict, params: Optional[dict] = None):
         """Send a write to /api/v1/content, falling back to /pacontent/v1 on 404 or 405."""
