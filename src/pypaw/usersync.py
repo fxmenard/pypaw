@@ -233,23 +233,50 @@ class Suggestion:
     shared: int  # users in both groups
     tm1_size: int
     paw_size: int
+    population: int = 0  # PAW users compared
 
     @property
     def score(self) -> float:
         """Share of the TM1 group's members found in the PAW group (0 to 1)."""
         return self.shared / self.tm1_size if self.tm1_size else 0.0
 
+    @property
+    def lift(self) -> float:
+        """How much likelier a member of the TM1 group is to be in the PAW group than
+        anyone else: 1 means no link (a PAW group almost everyone is in scores high for
+        every TM1 group, but its lift stays near 1)."""
+        base = self.paw_size / self.population if self.population else 0.0
+        return self.score / base if base else 0.0
+
+
+@dataclass
+class Suggestions:
+    rules: List[Suggestion] = field(default_factory=list)  # best first
+    too_small: List[Tuple[str, str, int]] = field(default_factory=list)  # (database, group, members)
+    broad_groups: List[Tuple[str, int]] = field(default_factory=list)  # PAW groups most users are in
+
 
 def suggest_rules(
-    tm1: Tm1Side, paw: Dict[str, PawUser], min_score: float = 0.6, min_shared: int = 2
-) -> List[Suggestion]:
-    """Draft TM1 -> PAW group rules from shared members, best first.
+    tm1: Tm1Side,
+    paw: Dict[str, PawUser],
+    min_score: float = 0.8,
+    min_lift: float = 2.0,
+    min_size: int = 3,
+    broad_share: float = 0.5,
+) -> Suggestions:
+    """Draft TM1 -> PAW group rules from shared members. A draft to review, not to apply.
 
-    For each (database, TM1 group), the PAW groups holding at least ``min_score`` of its
-    members (and ``min_shared`` users) are proposed. A draft to review, not to apply.
+    A PAW group is proposed for a (database, TM1 group) when it holds at least
+    ``min_score`` of the TM1 group's members and is at least ``min_lift`` times likelier
+    to hold them than anyone else. PAW groups holding more than ``broad_share`` of all
+    users are left out (they match everything) and listed in ``broad_groups``. TM1
+    groups under ``min_size`` members are listed in ``too_small`` instead: with so few
+    people any overlap may be chance.
     """
     tm1_members: Dict[Tuple[str, str], Set[str]] = {}
     for user in tm1.users.values():
+        if user.login not in paw:
+            continue  # only users both sides know say anything about the mapping
         for pair in user.groups:
             if pair[1].lower() not in TM1_BUILTIN_GROUPS:
                 tm1_members.setdefault(pair, set()).add(user.login)
@@ -257,20 +284,72 @@ def suggest_rules(
     for user in paw.values():
         for group in user.groups:
             paw_members.setdefault(group, set()).add(user.login)
-    found = []
-    for (instance, tm1_group), members in tm1_members.items():
+    population = len(paw)
+    result = Suggestions()
+    broad = {g for g, m in paw_members.items() if population and len(m) / population > broad_share}
+    result.broad_groups = sorted(((g, len(paw_members[g])) for g in broad), key=lambda x: -x[1])
+    for (instance, tm1_group), members in sorted(tm1_members.items()):
+        if len(members) < min_size:
+            result.too_small.append((instance, tm1_group, len(members)))
+            continue
         for paw_group, holders in paw_members.items():
-            shared = len(members & holders)
-            suggestion = Suggestion(instance, tm1_group, paw_group, shared, len(members), len(holders))
-            if shared >= min_shared and suggestion.score >= min_score:
-                found.append(suggestion)
-    return sorted(found, key=lambda s: (-s.score, -s.shared, s.instance, s.tm1_group))
+            if paw_group in broad:
+                continue
+            s = Suggestion(
+                instance, tm1_group, paw_group, len(members & holders), len(members), len(holders), population
+            )
+            if s.score >= min_score and s.lift >= min_lift:
+                result.rules.append(s)
+    result.rules.sort(key=lambda s: (-s.score, -s.lift, s.instance, s.tm1_group))
+    return result
 
 
-def suggestions_to_rules(suggestions: Iterable[Suggestion]) -> Dict[str, Any]:
-    """The rules file :meth:`SyncRules.from_dict` reads, from :func:`suggest_rules`."""
+_SCOPE_SPLIT = re.compile(r"^(.*?[_\- ])([^_\- ]+)$")
+
+
+def group_patterns(suggestions: Iterable[Suggestion], min_groups: int = 3) -> List[Dict[str, Any]]:
+    """Fold TM1 groups that differ only by their last word (a scope: ``X_EMEA``,
+    ``X_APAC``) and give the same PAW group into one pattern rule ``^X_.*$``."""
+    folds: Dict[Tuple[str, str], Set[str]] = {}
+    for s in suggestions:
+        match = _SCOPE_SPLIT.match(s.tm1_group)
+        if match:
+            folds.setdefault((match.group(1), s.paw_group), set()).add(s.tm1_group)
+    patterns = []
+    for (prefix, paw_group), groups in sorted(folds.items()):
+        if len(groups) >= min_groups:
+            patterns.append({"tm1_pattern": f"^{re.escape(prefix)}.*$", "paw": paw_group, "covers": sorted(groups)})
+    return patterns
+
+
+def suggestions_to_rules(suggestions: "Suggestions | Iterable[Suggestion]") -> Dict[str, Any]:
+    """The rules file :meth:`SyncRules.from_dict` reads, from :func:`suggest_rules`.
+
+    Extra keys (score, lift, sizes, covers) are there to help the review; the reader
+    ignores them. ``patterns`` holds candidate pattern rules: move the ones you accept
+    into ``rules`` and drop the exact rules they cover.
+    """
+    found = suggestions.rules if isinstance(suggestions, Suggestions) else list(suggestions)
     rules = [
-        {"tm1": s.tm1_group, "instance": s.instance, "paw": s.paw_group, "score": round(s.score, 2)}
-        for s in suggestions
+        {
+            "tm1": s.tm1_group,
+            "instance": s.instance,
+            "paw": s.paw_group,
+            "score": round(s.score, 2),
+            "lift": round(s.lift, 1),
+            "shared": s.shared,
+            "tm1_size": s.tm1_size,
+            "paw_size": s.paw_size,
+        }
+        for s in found
     ]
-    return {"strip_domain": True, "ignore_users": [], "rules": rules}
+    draft: Dict[str, Any] = {
+        "strip_domain": True,
+        "ignore_users": [],
+        "rules": rules,
+        "patterns": group_patterns(found),
+    }
+    if isinstance(suggestions, Suggestions):
+        draft["broad_paw_groups"] = [{"paw": g, "members": n} for g, n in suggestions.broad_groups]
+        draft["too_small"] = [{"instance": i, "tm1": g, "members": n} for i, g, n in suggestions.too_small]
+    return draft

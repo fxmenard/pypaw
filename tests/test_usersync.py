@@ -77,13 +77,25 @@ def test_an_unreadable_database_makes_departures_unverified():
     assert row.status == "only in PAW (unverified)"
 
 
-def test_suggest_rules_from_shared_members():
-    tm1 = read_tm1({"Sales": tm1_service([tm1_user(u, ["SLS_RO"]) for u in ("a", "b", "c")])}, SyncRules())
-    users = [User(id=u, login_id=u) for u in ("a", "b", "c", "d")]
+def test_suggest_rules_keeps_specific_groups_and_folds_scopes():
+    regions = ["EMEA", "APAC", "AMER"]
+    tm1_users = [tm1_user(f"{r.lower()}{n}", [f"collector_{r}"]) for r in regions for n in range(3)]
+    tm1_users += [tm1_user(f"other{n}", ["Viewers"]) for n in range(9)] + [tm1_user("solo", ["Tiny"])]
+    tm1 = read_tm1({"Sales": tm1_service(tm1_users)}, SyncRules())
+    users = [User(id=u.name, login_id=u.name) for u in tm1_users]
+    collectors = [u for u in users if not u.login_id.startswith(("other", "solo"))]
     paw = fake_paw(
-        users, [Group(id="G", name="Sales - View"), Group(id="H", name="Misc")], {"G": users[:3], "H": users[3:]}
+        users,
+        [Group(id="C", name="ctc_collector"), Group(id="A", name="All users")],
+        {"C": collectors, "A": users},
     )
-    [s] = suggest_rules(tm1, read_paw(paw, SyncRules()))
-    assert (s.instance, s.tm1_group, s.paw_group, s.score) == ("Sales", "SLS_RO", "Sales - View", 1.0)
-    drafted = SyncRules.from_dict(suggestions_to_rules([s]))
-    assert drafted.paw_groups_for("Sales", "SLS_RO") == ["Sales - View"]
+    found = suggest_rules(tm1, read_paw(paw, SyncRules()))
+    assert {(s.tm1_group, s.paw_group) for s in found.rules} == {(f"collector_{r}", "ctc_collector") for r in regions}
+    assert found.broad_groups == [("All users", 19)]
+    assert found.too_small == [("Sales", "Tiny", 1)]
+    draft = suggestions_to_rules(found)
+    [pattern] = draft["patterns"]
+    assert pattern["paw"] == "ctc_collector" and len(pattern["covers"]) == 3
+    rules = SyncRules.from_dict({"rules": [pattern]})
+    assert rules.paw_groups_for("Sales", "collector_LATAM") == ["ctc_collector"]
+    assert SyncRules.from_dict(draft).paw_groups_for("Sales", "collector_EMEA") == ["ctc_collector"]

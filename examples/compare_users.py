@@ -21,8 +21,10 @@ rules name are compared. Every row goes to dumps/users_compare_<env>.csv:
   groups differ  missing_groups: PAW should add them; extra_groups: TM1 does not justify them
 
 --suggest writes dumps/user_rules_draft_<env>.json: for each TM1 group, the PAW groups
-holding most of its members, with a score (share of the TM1 group found in the PAW
-group). Review it, remove the score fields you do not trust, then use it as --rules.
+holding most of its members (score: share of the TM1 group found in the PAW group) and
+far more often than other users (lift). PAW groups most users are in, and TM1 groups
+too small to judge, are listed apart; "patterns" proposes one rule for TM1 groups that
+differ only by a scope (X_EMEA, X_APAC -> ^X_.*$). Review it, then use it as --rules.
 """
 
 import argparse
@@ -44,7 +46,8 @@ def main():
     which.add_argument("--all-tm1", action="store_true", help="every TM1 database this PAW lists")
     parser.add_argument("--rules", type=Path, help="JSON mapping of TM1 groups to PAW groups")
     parser.add_argument("--suggest", action="store_true", help="draft rules from members shared by groups")
-    parser.add_argument("--min-score", type=float, default=0.6, help="for --suggest (default 0.6)")
+    parser.add_argument("--min-score", type=float, default=0.8, help="for --suggest (default 0.8)")
+    parser.add_argument("--min-lift", type=float, default=2.0, help="for --suggest (default 2)")
     parser.add_argument("--env", help="environment named in environments.json (sets PAW_HOST)")
     parser.add_argument("--config", type=Path, default=Path("environments.json"))
     args = parser.parse_args()
@@ -68,11 +71,19 @@ def main():
 
     if args.suggest:
         print("Reading PAW users and the members of every group")
-        suggestions = suggest_rules(tm1_side, read_paw(paw, rules), min_score=args.min_score)
+        found = suggest_rules(tm1_side, read_paw(paw, rules), min_score=args.min_score, min_lift=args.min_lift)
+        draft = suggestions_to_rules(found)
         out = Path("dumps") / f"user_rules_draft_{env}.json"
-        out.write_text(json.dumps(suggestions_to_rules(suggestions), indent=1, ensure_ascii=False), encoding="utf-8")
-        mapped = {(s.instance, s.tm1_group) for s in suggestions}
-        print(f"\n{len(suggestions)} rules drafted for {len(mapped)} TM1 groups: {out}")
+        out.write_text(json.dumps(draft, indent=1, ensure_ascii=False), encoding="utf-8")
+        mapped = {(s.instance, s.tm1_group) for s in found.rules}
+        print(f"\n{len(found.rules)} rules drafted for {len(mapped)} TM1 groups")
+        print(f"{len(draft['patterns'])} candidate pattern rules (groups differing only by their last word)")
+        if found.broad_groups:
+            print(f"{len(found.broad_groups)} PAW groups left out, most users are in them:")
+            for name, members in found.broad_groups:
+                print(f"  {members:6}  {name}")
+        print(f"{len(found.too_small)} TM1 groups too small to judge (listed in the draft)")
+        print(f"Draft: {out}")
         if not args.rules:
             paw.logout()
             return
