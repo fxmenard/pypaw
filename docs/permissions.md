@@ -20,7 +20,8 @@ Each statement is labelled:
   permissions from folder" is cleared. It then keeps only its own.
 - **[Observed]** Being a PAW administrator, even an environment administrator, gives
   no Full control below the root of `/shared`. A folder that cuts inheritance without
-  granting you Full control is closed to you, administrator or not.
+  granting you Full control cannot be opened by you, administrator or not. An
+  administrator can still change its permissions, though (see option 4 below).
 - **[Observed]** The REST API calls Full control `secure`. The rights are `list`,
   `open`, `write`, `manage` and `secure`.
 
@@ -57,6 +58,17 @@ Pick the lightest option that works on your installation:
    - `examples/package_import.py` and `examples/audit_permissions.py` name the groups
      holding Full control where you lack it. pypaw never adds an account to a group by
      itself: raising an account's rights stays a human decision.
+4. **Granting yourself Full control on the folder** **[Observed]**.
+   - In the PAW UI, an administrator could edit the permissions of a folder they could
+     not open, add themselves with Full control, and then open the folder and its assets
+     (folder applying its permissions to its contents, PAW 2.1.25).
+   - This changes the folder's own permissions, and adding a principal cuts
+     inheritance. Note the permissions and the inheritance setting first, and put them
+     back afterwards: removing yourself does not restore inheritance.
+   - Prefer option 3 where a group holds Full control: it leaves folder permissions
+     untouched. Whether the REST API accepts the same change from an administrator
+     without Full control is **[Untested]**; pypaw only warns in that case, it does not
+     stop the write, and it reads every write back.
 
 pypaw never tries to get around these rules. When it cannot act, it says so and names
 what is missing.
