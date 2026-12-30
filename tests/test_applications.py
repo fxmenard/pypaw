@@ -182,3 +182,28 @@ def test_create_is_a_dry_run_by_default_and_sends_the_page_shapes(tmp_path, monk
     result = apps.create(plan, name="Planning copy", dry_run=False)
     assert result["id"] == "new-id"
     assert [s[0] for s in sent] == ["POST", "PATCH"] and sent[1][1].endswith("/permissions/application/new-id")
+
+
+def test_phases_patch_drops_ids_and_tasks_and_plan_renames_data_scope_instances(tmp_path):
+    from pypaw.applications import phases_patch
+
+    d = definition()
+    unit = d["Workflows"][0]["phases"][0]["workUnits"][0]
+    unit.update({"id": "u1", "events": [1], "name": "Section", "dataScope": [{"tm1Server": "SALESDEV"}]})
+    patch = phases_patch(d)
+    value = patch[0]["value"][0]["workUnits"][0]
+    assert patch[0]["op"] == "add" and patch[0]["path"] == "/phases"
+    assert value["id"] == "" and value["tasks"] == [] and "events" not in value and value["name"] == "Section"
+    assert phases_patch(d, include_tasks=True)[0]["value"][0]["workUnits"][0]["tasks"][0] == {
+        "name": "Home",
+        "type": "BOOK",
+        "assetId": BOOK_SRC,
+    }
+
+    source = paw({}, {}, {"Applications(": d, "/permissions/application/": {}}, [], [])
+    ApplicationService(source).export(APP, tmp_path)
+    plan = ApplicationService(paw({}, {}, {}, [], [])).plan_import(
+        tmp_path, rename_instance=lambda name: name.replace("DEV", "QAL")
+    )
+    assert plan.instances == [("SALESDEV", "SALESQAL")]
+    assert plan.definition["Workflows"][0]["phases"][0]["workUnits"][0]["dataScope"][0]["tm1Server"] == "SALESQAL"

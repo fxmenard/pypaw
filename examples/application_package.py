@@ -32,6 +32,10 @@ def main():
         help="plan: leave out groups missing on the target instead of stopping (tasks and rights lose them)",
     )
     parser.add_argument("--name", help="create: name of the new application (default: the source's)")
+    parser.add_argument("--no-remap", action="store_true", help="plan/create: keep TM1 instance names unchanged")
+    parser.add_argument(
+        "--sections", action="store_true", help="create: also add the sections (without their tasks) [untested]"
+    )
     parser.add_argument("--apply", action="store_true", help="create: really create it (after confirmation)")
     parser.add_argument("--out", type=Path, help="export: directory (default packages/apps/<name>)")
     envconfig.add_arguments(parser)
@@ -52,7 +56,10 @@ def main():
         print(f"  permissions: {len(perms.get('entries', []))} entries, {len(perms.get('unknown', []))} unnamed")
         return
 
-    plan = paw.applications.plan_import(args.what, skip_missing_groups=args.skip_missing_groups)
+    rename = None
+    if args.env and not args.no_remap:
+        rename = envconfig.naming(envconfig.load(args.config)).renamer(args.env)
+    plan = paw.applications.plan_import(args.what, skip_missing_groups=args.skip_missing_groups, rename_instance=rename)
     if args.action == "create":
         create(paw, plan, args)
         paw.logout()
@@ -77,6 +84,10 @@ def main():
         for who in plan.missing_principals[:40]:
             close = plan.group_suggestions.get(who.split(":", 1)[1])
             print(f"    {who}" + (f"   (close names here, to check: {'; '.join(close)})" if close else ""))
+    if plan.instances:
+        print("\nTM1 instances in the sections' data scopes:")
+        for old, new in plan.instances:
+            print(f"    {old} -> {new}")
     if plan.skipped_groups:
         print(f"\nGroups missing on this PAW, LEFT OUT (--skip-missing-groups) ({len(plan.skipped_groups)}):")
         for who in plan.skipped_groups:
@@ -118,6 +129,13 @@ def create(paw, plan, args):
         f"{len(content.get('participants', {}).get('groups', []))} groups; logo {len(content.get('logo', '')):,} chars"
     )
     print(f"  permissions: inherit={rights['inherit']}, {len(rights['add_permissions'])} entries")
+    sections = paw.applications.add_sections("<new id>", plan.definition, dry_run=True)["patch"][0]["value"]
+    units = [u for phase in sections for u in phase["workUnits"]]
+    if args.sections:
+        print(
+            f"  then {len(units)} sections, without tasks, nobody notified: "
+            + ", ".join(str(u.get("name")) for u in units[:10])
+        )
     if not plan.ok:
         raise SystemExit("Not ready (missing assets or groups, see `plan`): nothing created.")
     if not args.apply:
@@ -129,6 +147,9 @@ def create(paw, plan, args):
         return
     result = paw.applications.create(plan, name=args.name, dry_run=False)
     print(f"Created, id {result['id']}; permissions {'set' if rights['add_permissions'] else 'left as PAW made them'}")
+    if args.sections and result["id"]:
+        added = paw.applications.add_sections(result["id"], plan.definition, dry_run=False)
+        print(f"Sections added (job {added['job']}, status {added.get('status', 'unknown')})")
     print("Check it in Applications and Plans; delete it there when the test is over.")
 
 

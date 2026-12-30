@@ -26,8 +26,10 @@ All notable changes to this project are documented here. The format follows
   read, export (definition, logo, permissions by name, path of every asset a task opens)
   and `plan_import()`, which finds those assets by path and users and groups by name on
   another PAW and reports what is missing. `create()` (dry run by default) creates the
-  application without its tasks, as the PAW page does, then sets its permissions; adding
-  tasks and updating an existing application are not built yet. Examples: `find_applications.py`
+  application without its tasks, as the PAW page does, then sets its permissions;
+  `add_sections()` (dry run by default, nobody notified) adds its sections without tasks.
+  `plan_import(rename_instance=)` renames the TM1 instances of the sections' data scopes.
+  Adding tasks and updating an existing application are not built yet. Examples: `find_applications.py`
   (list and summarize), `application_package.py export|plan`.
 - `paw.packages` (`pypaw.packages.PackageService`): package export and import as a
   library API. `plan()` returns an `ImportPlan` to inspect (counts, permission changes,

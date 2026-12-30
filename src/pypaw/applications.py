@@ -114,6 +114,7 @@ class ApplicationPlan:
     missing_principals: List[str] = field(default_factory=list)  # groups not on this PAW: they block
     skipped_users: List[str] = field(default_factory=list)  # users not on this PAW: left out, reported
     unnamed_on_source: List[str] = field(default_factory=list)  # ids the source could not name (deleted?)
+    instances: List[Any] = field(default_factory=list)  # (source, target) TM1 instances in data scopes
     skipped_groups: List[str] = field(default_factory=list)  # left out (skip_missing_groups)
     affected_tasks: List[str] = field(default_factory=list)  # "<task group>: loses group <name>"
     unassigned_tasks: List[str] = field(default_factory=list)  # task groups left with nobody assigned
@@ -161,6 +162,45 @@ def _rename(entry: Dict[str, Any], user: Any) -> None:
             continue
         with_login = LOGIN_IN_NAME.search(str(old)) and user.login_id
         entry[key] = f"{user.name} ({user.login_id})" if with_login else user.name
+
+
+def _units(definition: Dict[str, Any]):
+    """Every work unit (section) of every workflow."""
+    for workflow in definition.get("Workflows") or []:
+        for phase in workflow.get("phases") or []:
+            yield from phase.get("workUnits") or []
+
+
+UNIT_KEYS_DROPPED = (  # state of a running plan, or ids PAW gives: never copied to a new application
+    "id",
+    "activeUsers",
+    "daActionLogs",
+    "dimensionalTaskState",
+    "events",
+    "regularTaskHistory",
+    "taskPosition",
+)
+
+
+def phases_patch(definition: Dict[str, Any], include_tasks: bool = False) -> List[Dict[str, Any]]:
+    """The JSON Patch the page sends to add sections to a new application's workflow
+    (``[{"op": "add", "path": "/phases", "value": [...]}]``) [Observed for a section without
+    tasks]. Ids and run-time state are dropped (PAW gives new ones; the page sends ``"id": ""``);
+    tasks are left out unless ``include_tasks`` [Untested: how the page adds them is not seen]."""
+    phases = []
+    workflows = definition.get("Workflows") or []
+    for phase in (workflows[0].get("phases") or []) if workflows else []:
+        units = []
+        for unit in phase.get("workUnits") or []:
+            unit = {k: copy.deepcopy(v) for k, v in unit.items() if k not in UNIT_KEYS_DROPPED}
+            unit["id"] = ""
+            if include_tasks:
+                unit["tasks"] = [{k: v for k, v in t.items() if k != "id"} for t in unit.get("tasks") or []]
+            else:
+                unit["tasks"] = []
+            units.append(unit)
+        phases.append({"name": phase.get("name") or "phase1", "workUnits": units})
+    return [{"op": "add", "path": "/phases", "value": phases}]
 
 
 def _unit_name(definition: Dict[str, Any], location: str) -> str:
@@ -319,12 +359,64 @@ class ApplicationService:
             self._paw.rest.PATCH(url, json=rights)
         return result
 
+    def add_sections(
+        self,
+        app_id: str,
+        definition: Dict[str, Any],
+        include_tasks: bool = False,
+        notify: bool = False,
+        dry_run: bool = True,
+        timeout: float = 120,
+    ) -> Dict[str, Any]:
+        """Add the sections of ``definition`` to the (new) application ``app_id``: ``PATCH
+        Applications('<id>')/Workflows('<id>')`` with :func:`phases_patch`, then wait on the
+        ``Asynch('<id>')`` job PAW answers with. The workflow is the one PAW made with the
+        application, read back here. ``notify=False`` (the page sends true) so that an import
+        tells nobody [Untested]. ``dry_run`` (the default) only returns what would be sent."""
+        import time
+
+        patch = phases_patch(definition, include_tasks)
+        result: Dict[str, Any] = {"patch": patch, "workflow_id": None, "job": None}
+        if dry_run:
+            return result
+        workflows = self.get(app_id).get("Workflows") or []
+        if len(workflows) != 1 or not workflows[0].get("id"):
+            raise PAWRestException(f"expected one workflow on the new application, found {len(workflows)}", 0)
+        if workflows[0].get("phases"):
+            raise PAWRestException("the application already has sections; adding them again is refused", 0)
+        result["workflow_id"] = workflows[0]["id"]
+        url = f"{self._url}/Applications('{app_id}')/Workflows('{result['workflow_id']}')"
+        params = {"$locale": "en-US", "$notify": str(bool(notify)).lower()}
+        answer = self._paw.rest.PATCH(url, json=patch, params=params)
+        job = None
+        try:
+            body = answer.json()
+            job = body.get("id") if isinstance(body, dict) else None
+        except ValueError:
+            pass
+        location = answer.headers.get("Location", "") if hasattr(answer, "headers") else ""
+        match = re.search(r"Asynch\('([^']+)'\)", location)
+        job = job or (match.group(1) if match else None)
+        result["job"] = job
+        deadline = time.monotonic() + timeout
+        while job and time.monotonic() < deadline:
+            state = self._paw.rest.GET(f"{self._url}/Asynch('{job}')").json()
+            status = str((state or {}).get("status") or (state or {}).get("state") or "").lower()
+            result["status"] = status
+            if status in ("done", "completed", "complete", "succeeded", "success", "finished"):
+                break
+            if status in ("failed", "error", "cancelled", "canceled"):
+                raise PAWRestException(f"adding sections failed: {json.dumps(state)[:300]}", 0)
+            time.sleep(1)
+        return result
+
     # import plan -----------------------------------------------------------------------------
     def plan_import(
         self,
         directory: "str | Path",
         rename_path: Optional[Callable[[str], str]] = None,
         skip_missing_groups: bool = False,
+        rename_instance: Optional[Callable[[str], str]] = None,
     ) -> ApplicationPlan:
         """What importing ``directory`` (from :meth:`export`) would need on this PAW, without writing.
 
@@ -336,6 +428,10 @@ class ApplicationService:
         the tasks' assignees, the participants and the permissions, and listed in ``skipped_groups``.
         Either way ``affected_tasks`` names the tasks that would lose a group, and
         ``unassigned_tasks`` those that would be left with nobody assigned.
+
+        ``rename_instance`` renames the TM1 instances a section's data scope names
+        (``dataScope[*].tm1Server``; the page's placeholder ``tm1Server`` is left alone); the
+        instances found are in ``plan.instances`` as ``(source, target)``.
         """
         from pypaw.package import _Locator  # local: package imports a lot
 
@@ -344,6 +440,15 @@ class ApplicationService:
         rename_path = rename_path or (lambda p: p)
         locate = _Locator(self._paw)
         plan = ApplicationPlan(saved.get("name") or "", saved.get("path") or "", definition)
+
+        for unit in _units(definition):
+            for scope in unit.get("dataScope") or []:
+                server = scope.get("tm1Server") if isinstance(scope, dict) else None
+                if server and server != "tm1Server":
+                    new = rename_instance(server) if rename_instance else server
+                    plan.instances.append((server, new))
+                    scope["tm1Server"] = new
+        plan.instances = sorted(set(plan.instances))
 
         by_location = {r["location"]: r for r in saved.get("references", [])}
         for location, task in _tasks(definition):
