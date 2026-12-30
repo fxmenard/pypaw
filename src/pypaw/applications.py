@@ -20,7 +20,9 @@ What an application points at, as seen so far:
 So moving one to another PAW means: find each asset by its path on the target and use its
 id, find each user and group by name, and keep everything else. :func:`plan_import` does
 that and reports what is missing, without writing. Creating the application on the target
-is not implemented: the requests the page sends to create or save one have not been seen yet.
+starts with :meth:`ApplicationService.create` (``POST Applications`` without workflows, then the
+permissions, as the page does [Observed]); adding sections and tasks, and updating an
+existing application, are not implemented: those requests have not been seen yet.
 
 Example::
 
@@ -285,6 +287,38 @@ class ApplicationService:
         (directory / "application.json").write_text(json.dumps(document, indent=1, ensure_ascii=False), "utf-8")
         return document
 
+    # write -----------------------------------------------------------------------------------
+    def create(self, plan: ApplicationPlan, name: Optional[str] = None, dry_run: bool = True) -> Dict[str, Any]:
+        """Create the application of ``plan`` on this PAW (session login), without its tasks.
+
+        ``dry_run`` (the default) only returns what would be sent. Refused when the plan is not
+        ready, or when an application already sits at the same path (updating one is not built).
+        Returns ``{"post": body, "permissions": body, "id": new id or None}``.
+        """
+        from pypaw.auth import SessionLogin
+
+        target_name = name or plan.name
+        body = creation_body(plan.definition, target_name)
+        rights = permissions_body(plan.permissions or {"permissions": [], "inherit": True})
+        result = {"post": body, "permissions": rights, "id": None}
+        if dry_run:
+            return result
+        if not plan.ok:
+            raise PAWRestException("the plan is not ready (missing assets or groups): nothing was created", 0)
+        from pypaw.package import _Locator  # local: package imports a lot
+
+        folder = (plan.path or "/shared/x").rsplit("/", 1)[0]
+        if _Locator(self._paw).find(f"{folder}/{target_name}") is not None:
+            raise PAWRestException(f"{folder}/{target_name} already exists; updating is not built", 0)
+        if not isinstance(getattr(self._paw.rest, "auth", None), SessionLogin):
+            raise PAWRestException("creating an application needs a session login (PAW_USER)", 0)
+        created = self._paw.rest.POST(f"{self._url}/Applications", json=body).json()
+        result["id"] = created.get("id") if isinstance(created, dict) else None
+        if result["id"] and rights["add_permissions"]:
+            url = f"{self._paw.rest.root_url}/neo/idvisualizations/c/v2/permissions/application/{result['id']}"
+            self._paw.rest.PATCH(url, json=rights)
+        return result
+
     # import plan -----------------------------------------------------------------------------
     def plan_import(
         self,
@@ -401,6 +435,51 @@ class ApplicationService:
         plan.skipped_users = sorted(set(plan.skipped_users))
         plan.unnamed_on_source = sorted(set(plan.unnamed_on_source))
         return plan
+
+
+CREATE_KEYS = ("name", "description", "planContent", "customProperties", "type")
+PLAN_CONTENT_KEYS = (  # what the page sends when it creates an application [Observed]
+    "stencilId",
+    "logo",
+    "logoName",
+    "participants",
+    "logoBgColor",
+    "attachments",
+    "selectedTM1Databases",
+    "notificationSettings",
+)
+
+
+def creation_body(definition: Dict[str, Any], name: Optional[str] = None) -> Dict[str, Any]:
+    """The body of ``POST Applications`` for ``definition``, in the shape the page sends: no ids, no
+    workflows (tasks are added afterwards), the application closed."""
+    content = definition.get("planContent") or {}
+    plan_content = {k: copy.deepcopy(content[k]) for k in PLAN_CONTENT_KEYS if k in content}
+    plan_content.setdefault("attachments", [])
+    plan_content.setdefault("selectedTM1Databases", [])
+    properties = {
+        "state": "CLOSED",
+        "planType": (definition.get("customProperties") or {}).get("planType", "application"),
+    }
+    return {
+        "name": name or definition.get("name"),
+        "description": definition.get("description") or "",
+        "planContent": plan_content,
+        "customProperties": properties,
+        "type": definition.get("type") or "application",
+    }
+
+
+def permissions_body(body: Dict[str, Any]) -> Dict[str, Any]:
+    """``{"permissions": [{"user"|"group": id, ...}], "inherit"}`` in the shape the page PATCHes on
+    an application: ``{"inherit", "add_permissions": [{"users", "teams", "permissions"}]}``."""
+    entries = []
+    for entry in body.get("permissions", []):
+        users = [entry["user"]] if "user" in entry else []
+        teams = [entry["group"]] if "group" in entry else []
+        if (users or teams) and entry.get("permissions"):
+            entries.append({"users": users, "teams": teams, "permissions": list(entry["permissions"])})
+    return {"inherit": bool(body.get("inherit", False)), "add_permissions": entries}
 
 
 def safe_name(name: str) -> str:

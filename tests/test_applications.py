@@ -150,3 +150,35 @@ def test_missing_group_blocks_unless_skipped_and_unassigned_tasks_are_named(tmp_
     assert skipped.skipped_groups == ["group:Planners"] and "group:Planners" not in skipped.missing_principals
     unit = skipped.definition["Workflows"][0]["phases"][0]["workUnits"][0]
     assert unit["assignees"]["groups"] == [] and skipped.unassigned_tasks == ["work unit 1"]
+
+
+def test_create_is_a_dry_run_by_default_and_sends_the_page_shapes(tmp_path, monkeypatch):
+    import pypaw.auth
+    from pypaw.applications import ApplicationPlan
+
+    plan = ApplicationPlan(
+        "Planning",
+        "/shared/Planning",
+        definition(),
+        permissions={"inherit": False, "permissions": [{"user": "v" * 24, "permissions": ["list", "open"]}]},
+    )
+    target = paw({}, {"shared": []}, {}, [], [])
+    sent = []
+    target.rest.POST = lambda url, json=None: (
+        sent.append(("POST", url, json)) or types.SimpleNamespace(json=lambda: {"id": "new-id"})
+    )
+    target.rest.PATCH = lambda url, json=None: sent.append(("PATCH", url, json))
+    apps = ApplicationService(target)
+    preview = apps.create(plan, name="Planning copy")
+    assert sent == [] and "Workflows" not in preview["post"] and preview["post"]["name"] == "Planning copy"
+    assert preview["post"]["customProperties"] == {"state": "CLOSED", "planType": "application"}
+    assert preview["permissions"] == {
+        "inherit": False,
+        "add_permissions": [{"users": ["v" * 24], "teams": [], "permissions": ["list", "open"]}],
+    }
+    with __import__("pytest").raises(PAWRestException, match="session login"):
+        apps.create(plan, name="Planning copy", dry_run=False)
+    target.rest.auth = pypaw.auth.SessionLogin.__new__(pypaw.auth.SessionLogin)
+    result = apps.create(plan, name="Planning copy", dry_run=False)
+    assert result["id"] == "new-id"
+    assert [s[0] for s in sent] == ["POST", "PATCH"] and sent[1][1].endswith("/permissions/application/new-id")

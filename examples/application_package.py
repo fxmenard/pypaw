@@ -1,9 +1,10 @@
-"""Export a Workspace application, or plan its import into another PAW. Read only: nothing is written to PAW.
+"""Export a Workspace application, plan its import into another PAW, or create it there (create --apply).
 
 Usage (session login, PAW_USER):
 
     python examples/application_package.py export <app id> --env UAT        # -> packages/apps/<name>/
     python examples/application_package.py plan packages/apps/<name> --env DEV
+    python examples/application_package.py create packages/apps/<name> --env DEV --name "Test copy" [--apply]
 
 ``export`` saves the application, its permissions by name and the path of every asset its
 tasks open. ``plan`` finds those assets by path on the target PAW, and the users and groups
@@ -23,13 +24,15 @@ from pypaw.applications import safe_name
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=("export", "plan"))
+    parser.add_argument("action", choices=("export", "plan", "create"))
     parser.add_argument("what", help="export: the application id; plan: the exported directory")
     parser.add_argument(
         "--skip-missing-groups",
         action="store_true",
         help="plan: leave out groups missing on the target instead of stopping (tasks and rights lose them)",
     )
+    parser.add_argument("--name", help="create: name of the new application (default: the source's)")
+    parser.add_argument("--apply", action="store_true", help="create: really create it (after confirmation)")
     parser.add_argument("--out", type=Path, help="export: directory (default packages/apps/<name>)")
     envconfig.add_arguments(parser)
     args = parser.parse_args()
@@ -50,6 +53,10 @@ def main():
         return
 
     plan = paw.applications.plan_import(args.what, skip_missing_groups=args.skip_missing_groups)
+    if args.action == "create":
+        create(paw, plan, args)
+        paw.logout()
+        return
     paw.logout()
     found = [r for r in plan.references if r["target_id"]]
     print(f"Plan for {plan.name!r} ({plan.path}) on {args.env or 'this PAW'}: nothing is written")
@@ -98,6 +105,31 @@ def main():
     out.write_text(json.dumps(plan.definition, indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"\nDefinition with this PAW's ids: {out}")
     print("Ready to import" if plan.ok else "Not ready: see what is missing above")
+
+
+def create(paw, plan, args):
+    """Create the application, without its tasks (adding them is not built yet)."""
+    preview = paw.applications.create(plan, name=args.name, dry_run=True)
+    body, rights = preview["post"], preview["permissions"]
+    content = body["planContent"]
+    print(f"Would create application {body['name']!r} on {args.env or 'this PAW'}, closed, WITHOUT its tasks")
+    print(
+        f"  participants: {len(content.get('participants', {}).get('users', []))} users, "
+        f"{len(content.get('participants', {}).get('groups', []))} groups; logo {len(content.get('logo', '')):,} chars"
+    )
+    print(f"  permissions: inherit={rights['inherit']}, {len(rights['add_permissions'])} entries")
+    if not plan.ok:
+        raise SystemExit("Not ready (missing assets or groups, see `plan`): nothing created.")
+    if not args.apply:
+        print("\nDry run: nothing was sent. Add --apply to create it (use --name for a test copy).")
+        return
+    answer = input(f"\nCreate {body['name']!r} on {args.env}? Type yes to continue: ")
+    if answer.strip().lower() != "yes":
+        print("Cancelled, nothing was created.")
+        return
+    result = paw.applications.create(plan, name=args.name, dry_run=False)
+    print(f"Created, id {result['id']}; permissions {'set' if rights['add_permissions'] else 'left as PAW made them'}")
+    print("Check it in Applications and Plans; delete it there when the test is over.")
 
 
 if __name__ == "__main__":
