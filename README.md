@@ -49,7 +49,7 @@ documentation but has not been tried yet: reports are welcome.
 | Import with temporary Full control for an administrator (`--grant-access`) | tested | not possible (needs a permission write) | not tested |
 | Import deleting what the package does not have (`--delete-missing`, with backup) | tested | not tested | not tested |
 | Recreate deleted assets from that backup (`--restore-deleted`) | tested with `--grant-access` only (recreated with a new id, inherited permissions as before; opening it in the UI not checked) | not tested | not tested |
-| Applications: list, read, export, plan an import, create with sections and tasks (`paw.applications`) | list, read, export and plan tested; create not tested | not tested | not tested |
+| Applications: list, read, export, plan an import, create with sections and tasks, update (`paw.applications`) | list, read, export and plan tested; create and update not tested | not tested | not tested |
 | List databases | tested | not tested | not tested |
 | List users, rename a user | tested | not tested | not tested |
 | Groups and their members (all pages) | tested | not tested | not tested |

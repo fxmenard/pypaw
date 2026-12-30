@@ -204,6 +204,15 @@ def phases_patch(definition: Dict[str, Any], include_tasks: bool = False) -> Lis
     return [{"op": "add", "path": "/phases", "value": phases}]
 
 
+def _task_keys(tasks: List[Dict[str, Any]]) -> List[tuple]:
+    return [(t.get("assetId"), t.get("name"), t.get("selectedTabId")) for t in tasks]
+
+
+def _people_keys(participants: Any) -> tuple:
+    participants = participants or {}
+    return tuple(sorted(str(e.get("id")) for kind in ("users", "groups") for e in participants.get(kind) or []))
+
+
 def _unit_name(definition: Dict[str, Any], location: str) -> str:
     """The name of the work unit (task group) an assignee ``location`` belongs to."""
     w, p, u = (int(n) for n in re.findall(r"\[(\d+)\]", location)[:3])
@@ -471,6 +480,125 @@ class ApplicationService:
         steps["sections"] = self.add_sections(app_id, plan.definition, dry_run=dry_run)
         steps["tasks"] = self.add_tasks(app_id, plan.definition, dry_run=dry_run)
         return steps
+
+    def plan_update(
+        self, plan: ApplicationPlan, app_id: Optional[str] = None, delete_extra_sections: bool = False
+    ) -> Dict[str, Any]:
+        """What updating the existing application ``app_id`` (default: the one at the plan's path)
+        from ``plan`` would send, without sending anything. Reads the target application.
+
+        Same rules as for assets: what the source has is aligned; sections only the target has are
+        kept and listed, and removed only with ``delete_extra_sections``. Sections are matched by
+        name. Observed in the page's requests: ``add`` on ``/name`` and ``/description``,
+        ``remove`` on ``/planContent/logo``, ``replace`` of a section's ``tasks`` and
+        ``description``. Not observed, so [Untested]: changing other ``planContent`` fields,
+        a section's assignees, adding a section to a phase that has some, removing a section,
+        and removing permissions (the page's permission PATCH only adds).
+        """
+        app_id = app_id or plan.exists
+        if not app_id:
+            raise PAWRestException("no application to update: none at the plan's path", 404)
+        current = self.get(app_id)
+        app_ops: List[Dict[str, Any]] = []
+        for key in ("name", "description"):
+            if plan.definition.get(key) != current.get(key):
+                app_ops.append({"op": "add", "path": f"/{key}", "value": plan.definition.get(key)})
+        source_content = plan.definition.get("planContent") or {}
+        target_content = current.get("planContent") or {}
+        untested = []
+        for key in ("logo", "logoName", "logoBgColor", "participants", "notificationSettings"):
+            same = (
+                _people_keys(source_content.get(key)) == _people_keys(target_content.get(key))
+                if key == "participants"
+                else source_content.get(key) == target_content.get(key)
+            )
+            if not same:
+                app_ops.append({"op": "add", "path": f"/planContent/{key}", "value": source_content.get(key)})
+                if key != "logo":
+                    untested.append(f"change planContent/{key}")
+
+        workflows = current.get("Workflows") or []
+        if len(workflows) != 1:
+            raise PAWRestException(f"expected one workflow on the target application, found {len(workflows)}", 0)
+        phases = workflows[0].get("phases") or []
+        phase_id = phases[0].get("id") if phases else None
+        target_units = {str(u.get("name")): u for phase in phases for u in phase.get("workUnits") or []}
+        source_units = [u for u in _units(plan.definition)]
+        workflow_ops: List[Dict[str, Any]] = []
+        report: Dict[str, List[str]] = {"aligned": [], "added": [], "kept": [], "removed": [], "in_progress": []}
+        for unit in source_units:
+            name = str(unit.get("name"))
+            target = target_units.get(name)
+            tasks = [{k: v for k, v in t.items() if k != "id"} for t in unit.get("tasks") or []]
+            if target is None:
+                fresh = phases_patch({"Workflows": [{"phases": [{"workUnits": [unit]}]}]}, include_tasks=True)
+                value = fresh[0]["value"][0]["workUnits"][0]
+                workflow_ops.append({"op": "add", "path": f"/phases/{phase_id}/workUnits/-", "value": value})
+                report["added"].append(name)
+                untested.append(f"add section {name!r} to an existing phase")
+                continue
+            base = f"/phases/{phase_id}/workUnits/{target.get('id')}"
+            changed = False
+            if (unit.get("description") or "") != (target.get("description") or ""):
+                workflow_ops.append({"op": "replace", "path": f"{base}/description", "value": unit.get("description")})
+                changed = True
+            if _task_keys(tasks) != _task_keys(target.get("tasks") or []):
+                workflow_ops.append({"op": "replace", "path": f"{base}/tasks", "value": tasks})
+                changed = True
+            if unit.get("assignees") != target.get("assignees"):
+                workflow_ops.append({"op": "replace", "path": f"{base}/assignees", "value": unit.get("assignees")})
+                untested.append(f"replace the assignees of section {name!r}")
+                changed = True
+            if changed:
+                report["aligned"].append(name)
+                if target.get("open") or target.get("regularTaskHistory") or target.get("dimensionalTaskState"):
+                    report["in_progress"].append(name)
+        source_names = {str(u.get("name")) for u in source_units}
+        for name, target in target_units.items():
+            if name in source_names:
+                continue
+            if delete_extra_sections:
+                workflow_ops.append({"op": "remove", "path": f"/phases/{phase_id}/workUnits/{target.get('id')}"})
+                report["removed"].append(name)
+                untested.append(f"remove section {name!r}")
+            else:
+                report["kept"].append(name)
+        return {
+            "app_id": app_id,
+            "workflow_id": workflows[0].get("id"),
+            "application_ops": app_ops,
+            "workflow_ops": workflow_ops,
+            "permissions": permissions_body(plan.permissions or {"permissions": [], "inherit": True}),
+            "sections": report,
+            "untested": sorted(set(untested)),
+            "current": current,
+        }
+
+    def update(self, update: Dict[str, Any], backup_dir: "str | Path", notify: bool = False) -> Dict[str, Any]:
+        """Send what :meth:`plan_update` prepared, after saving the whole target application and its
+        permissions to ``backup_dir`` (written first: nothing is sent if that fails). Session login."""
+        from pypaw.auth import SessionLogin
+
+        if not isinstance(getattr(self._paw.rest, "auth", None), SessionLogin):
+            raise PAWRestException("updating an application needs a session login (PAW_USER)", 0)
+        backup_dir = Path(backup_dir)
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        saved = {"application": update["current"], "permissions": self.get_permissions(update["app_id"])}
+        (backup_dir / f"application_{safe_name(update['app_id'])}.json").write_text(
+            json.dumps(saved, indent=1, ensure_ascii=False), encoding="utf-8"
+        )
+        params = {"$locale": "en-US", "$notify": str(bool(notify)).lower()}
+        result: Dict[str, Any] = {"backup": str(backup_dir)}
+        if update["application_ops"]:
+            url = f"{self._url}/Applications('{update['app_id']}')"
+            self._paw.rest.PATCH(url, json=update["application_ops"], params=params)
+        if update["workflow_ops"]:
+            url = f"{self._url}/Applications('{update['app_id']}')/Workflows('{update['workflow_id']}')"
+            result.update(self._wait(self._paw.rest.PATCH(url, json=update["workflow_ops"], params=params), 120))
+        if update["permissions"]["add_permissions"]:
+            url = f"{self._paw.rest.root_url}/neo/idvisualizations/c/v2/permissions/application/{update['app_id']}"
+            self._paw.rest.PATCH(url, json=update["permissions"])
+        return result
 
     # import plan -----------------------------------------------------------------------------
     def plan_import(

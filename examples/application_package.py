@@ -6,6 +6,7 @@ Usage (session login, PAW_USER):
     python examples/application_package.py plan packages/apps/<name> --env DEV
     python examples/application_package.py create packages/apps/<name> --env DEV --name "Test copy" [--apply]
         # the application (closed), its permissions, its sections, their tasks; nobody notified
+    python examples/application_package.py update packages/apps/<name> --env DEV [--delete-extra-sections] [--apply]
 
 ``export`` saves the application, its permissions by name and the path of every asset its
 tasks open. ``plan`` finds those assets by path on the target PAW, and the users and groups
@@ -25,7 +26,7 @@ from pypaw.applications import safe_name
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=("export", "plan", "create"))
+    parser.add_argument("action", choices=("export", "plan", "create", "update"))
     parser.add_argument("what", help="export: the application id; plan: the exported directory")
     parser.add_argument(
         "--skip-missing-groups",
@@ -34,6 +35,9 @@ def main():
     )
     parser.add_argument("--name", help="create: name of the new application (default: the source's)")
     parser.add_argument("--no-remap", action="store_true", help="plan/create: keep TM1 instance names unchanged")
+    parser.add_argument(
+        "--delete-extra-sections", action="store_true", help="update: remove sections the source does not have"
+    )
     parser.add_argument("--apply", action="store_true", help="create: really create it (after confirmation)")
     parser.add_argument("--out", type=Path, help="export: directory (default packages/apps/<name>)")
     envconfig.add_arguments(parser)
@@ -58,6 +62,10 @@ def main():
     if args.env and not args.no_remap:
         rename = envconfig.naming(envconfig.load(args.config)).renamer(args.env)
     plan = paw.applications.plan_import(args.what, skip_missing_groups=args.skip_missing_groups, rename_instance=rename)
+    if args.action == "update":
+        update(paw, plan, args)
+        paw.logout()
+        return
     if args.action == "create":
         create(paw, plan, args)
         paw.logout()
@@ -155,6 +163,47 @@ def create(paw, plan, args):
     filled = paw.applications.add_tasks(created["id"], plan.definition, dry_run=False)
     print(f"  tasks added (job status {filled.get('status') or 'unknown'})")
     print("Check it in Applications and Plans; delete it there when the test is over.")
+
+
+def update(paw, plan, args):
+    """Align the existing application with the package; dry run unless --apply."""
+    from datetime import datetime
+
+    upd = paw.applications.plan_update(plan, delete_extra_sections=args.delete_extra_sections)
+    report = upd["sections"]
+    print(f"Would update application {plan.name!r} (id {upd['app_id']}) on {args.env or 'this PAW'}, nobody notified:")
+    print(f"  application fields changed: {', '.join(op['path'] for op in upd['application_ops']) or 'none'}")
+    print(
+        f"  sections aligned: {len(report['aligned'])}, added: {len(report['added'])}, "
+        f"kept (target only): {len(report['kept'])}, removed: {len(report['removed'])}"
+    )
+    for title in ("added", "kept", "removed"):
+        for name in report[title]:
+            print(f"    {title:8} {name}")
+    print(f"  permissions: {len(upd['permissions']['add_permissions'])} entries added (none removed: not supported)")
+    if report["in_progress"]:
+        print(
+            f"\nWARNING: {len(report['in_progress'])} sections that change have open or submitted tasks on the "
+            "target; their progress may be lost:"
+        )
+        for name in report["in_progress"]:
+            print(f"    {name}")
+    if upd["untested"]:
+        print("\nNot proven by the page's requests (first time through pypaw):")
+        for line in upd["untested"]:
+            print(f"    {line}")
+    if not plan.ok:
+        raise SystemExit("Not ready (missing assets or groups, see `plan`): nothing sent.")
+    if not args.apply:
+        print("\nDry run: nothing was sent. Add --apply to update it (a full backup is saved first).")
+        return
+    answer = input(f"\nUpdate {plan.name!r} on {args.env}? Type yes to continue: ")
+    if answer.strip().lower() != "yes":
+        print("Cancelled, nothing was sent.")
+        return
+    backup = Path("dumps") / f"app_backup_{datetime.now():%Y%m%d_%H%M%S}"
+    result = paw.applications.update(upd, backup)
+    print(f"Updated (job status {result.get('status') or 'unknown'}); previous version saved in {backup}")
 
 
 if __name__ == "__main__":

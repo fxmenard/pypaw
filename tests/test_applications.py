@@ -234,3 +234,29 @@ def test_full_import_dry_run_and_task_paths_and_tabs(tmp_path):
     replace = steps["tasks"]["patch"][0]
     assert replace["op"] == "replace" and replace["path"] == "/phases/<phase 1>/workUnits/<section 1>/tasks"
     assert all("id" not in t for t in replace["value"])
+
+
+def test_plan_update_aligns_by_section_name_keeps_extras_and_warns(tmp_path):
+    from pypaw.applications import ApplicationPlan
+
+    source = definition()
+    source["Workflows"][0]["phases"][0]["workUnits"][0].update({"name": "Section", "description": "new"})
+    current = definition()
+    current["name"] = "Old name"
+    current["Workflows"][0]["id"] = "wf"
+    current["Workflows"][0]["phases"][0]["id"] = "ph"
+    units = current["Workflows"][0]["phases"][0]["workUnits"]
+    units[0].update({"id": "u1", "name": "Section", "description": "old", "open": True, "tasks": []})
+    units.append({"id": "u2", "name": "Target only", "tasks": []})
+    target = paw({}, {}, {"Applications(": current}, [], [])
+    plan = ApplicationPlan("Planning", "/shared/Planning", source, exists="app1")
+    apps = ApplicationService(target)
+    upd = apps.plan_update(plan)
+    assert {"op": "add", "path": "/name", "value": "Planning"} in upd["application_ops"]
+    paths = [op["path"] for op in upd["workflow_ops"]]
+    assert "/phases/ph/workUnits/u1/tasks" in paths and "/phases/ph/workUnits/u1/description" in paths
+    assert upd["sections"]["kept"] == ["Target only"] and upd["sections"]["in_progress"] == ["Section"]
+    assert not any(op["op"] == "remove" for op in upd["workflow_ops"])
+    removing = apps.plan_update(plan, delete_extra_sections=True)
+    assert {"op": "remove", "path": "/phases/ph/workUnits/u2"} in removing["workflow_ops"]
+    assert any("remove section" in u for u in removing["untested"])
