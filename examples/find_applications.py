@@ -81,23 +81,53 @@ def main():
 
     print("1. Asset types declared by PAW:")
     types = get(paw, "content/assettypes")
-    names = sorted({str(t.get("name") or t.get("id") or t) for t in items(types)}) if types else []
+    declared = items(types) if types else []
+    names = sorted({str(t.get("name") or t.get("id") or t) for t in declared})
     print(f"    {names}")
+    for t in declared:  # what PAW says about the types of interest (keys and short values only)
+        if isinstance(t, dict) and str(t.get("name") or t.get("id") or "").upper() in (
+            "APPLICATION",
+            "PLAN",
+            "SECTION",
+        ):
+            shown = {k: v for k, v in t.items() if isinstance(v, (str, int, bool)) and len(str(v)) < 80}
+            print(f"    {shown}")
+
+    answered = 0  # requests PAW answered: without any, "0 found" proves nothing
+
+    def probe(url, params=None):
+        nonlocal answered
+        answer = get(paw, url, params)
+        if answer is not None:
+            answered += 1
+            print(f"    {url} {params or ''} -> {len(items(answer))} entries")
+        return items(answer)
 
     print("\n2. Top-level entries of the content store:")
-    for url in ("content/assets", f"{root}/pacontent/v1/Assets"):
-        answer = get(paw, url)
-        for a in items(answer):
-            print(f"    type={a.get('type')!s:12} path={a.get('path')!s}  name={a.get('name')!s}")
+    legacy_root = f"{root}/pacontent/v1/Assets(path='%252F')/Assets"
+    for url in ("content/assets(path='')/assets", "content/assets(path='/')/assets", legacy_root):
+        for a in probe(url):
+            print(f"      type={a.get('type')!s:12} path={a.get('path')!s}  name={a.get('name')!s}")
 
-    print("\n3. Assets of type 'application':")
+    print("\n3. Assets of type application:")
     found = {}
-    query = {"$filter": "type eq 'application'"}
-    for url in ("content/assets", f"{root}/pacontent/v1/Assets"):
-        for a in items(get(paw, url, query)):
+    queries = []
+    for value in ("application", "APPLICATION"):
+        f = {"$filter": f"type eq '{value}'"}
+        queries += [("content/assets", f), (f"{root}/pacontent/v1/Assets", f), (legacy_root, f)]
+    for url, params in queries:
+        for a in probe(url, params):
             if str(a.get("type", "")).lower() == "application" and a.get("id"):
                 found.setdefault(a["id"], a)
-    print(f"    {len(found)} found")
+    if not answered:
+        print(
+            "\nThe search FAILED: PAW answered none of these requests, so this says nothing about whether\n"
+            "applications exist. Next step: capture the requests the Applications and Plans page makes\n"
+            "(browser F12: their addresses, then one JSON answer; no cookies or headers)."
+        )
+        paw.logout()
+        raise SystemExit(1)
+    print(f"    {len(found)} found ({answered} requests answered)")
     if not found:
         print(
             "\nNo application found through the content APIs. Next step: capture the requests the\n"
