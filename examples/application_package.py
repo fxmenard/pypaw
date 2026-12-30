@@ -48,7 +48,8 @@ def main():
     paw.logout()
     found = [r for r in plan.references if r["target_id"]]
     print(f"Plan for {plan.name!r} ({plan.path}) on {args.env or 'this PAW'}: nothing is written")
-    print(f"  application already there: {'yes, id ' + plan.exists if plan.exists else 'no'}")
+    there = f"yes, id {plan.exists}: an import would update it" if plan.exists else "no: an import would create it"
+    print(f"  application already there: {there}")
     total = len(plan.references) + sum("path unknown" in m for m in plan.missing_assets)
     print(f"  task assets found by path: {len(found)} of {total}")
     same = sum(1 for r in found if r["source_id"] == r["target_id"])
@@ -60,7 +61,8 @@ def main():
     if plan.missing_principals:
         print(f"\nMISSING groups ({len(plan.missing_principals)}): create them first (they block the import)")
         for who in plan.missing_principals[:40]:
-            print(f"    {who}")
+            close = plan.group_suggestions.get(who.split(":", 1)[1])
+            print(f"    {who}" + (f"   (close names here, to check: {'; '.join(close)})" if close else ""))
     if plan.skipped_users:
         print(f"\nUsers not found on this PAW, left out of the application ({len(plan.skipped_users)}):")
         for who in plan.skipped_users[:40]:

@@ -35,8 +35,10 @@ Example::
 from __future__ import annotations
 
 import copy
+import difflib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -110,6 +112,7 @@ class ApplicationPlan:
     missing_principals: List[str] = field(default_factory=list)  # groups not on this PAW: they block
     skipped_users: List[str] = field(default_factory=list)  # users not on this PAW: left out, reported
     unnamed_on_source: List[str] = field(default_factory=list)  # ids the source could not name (deleted?)
+    group_suggestions: Dict[str, List[str]] = field(default_factory=dict)  # missing group -> close names here
     permissions: Optional[Dict[str, Any]] = None  # body for the application asset, this PAW's ids
     exists: Optional[str] = None  # id of an application already at that path on this PAW
 
@@ -117,6 +120,30 @@ class ApplicationPlan:
     def ok(self) -> bool:
         """Missing assets and groups block an import; missing users are left out and reported."""
         return not self.missing_assets and not self.missing_principals
+
+
+def _fold(name: str) -> str:
+    """A name compared loosely: garbled UTF-8 repaired, accents and case dropped, spaces squeezed."""
+    try:
+        name = name.encode("latin-1").decode("utf-8")  # "SociÃ©tÃ©" -> "Société"
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        pass
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"\s+", " ", plain).strip().lower()
+
+
+def similar_names(name: str, candidates: List[str], cutoff: float = 0.85) -> List[str]:
+    """Names of ``candidates`` close to ``name`` (accents, case, garbled encoding, small typos), best
+    first. Only suggestions: never use one without a person choosing it."""
+    folded = {}
+    for c in candidates:
+        folded.setdefault(_fold(c), []).append(c)
+    exact = folded.get(_fold(name), [])
+    close = difflib.get_close_matches(_fold(name), list(folded), n=3, cutoff=cutoff)
+    result = list(exact)
+    for key in close:
+        result += [c for c in folded[key] if c not in result]
+    return result[:5]
 
 
 def _rename(entry: Dict[str, Any], user: Any) -> None:
@@ -327,6 +354,12 @@ class ApplicationService:
         existing = locate.find(plan.path) if plan.path else None
         plan.exists = existing.id if existing is not None else None
         plan.missing_principals = sorted(set(plan.missing_principals))
+        names = [g.name for g in groups.values() if g.name]
+        for who in plan.missing_principals:
+            if who.startswith("group:"):
+                close = similar_names(who.split(":", 1)[1], names)
+                if close:
+                    plan.group_suggestions[who.split(":", 1)[1]] = close
         plan.skipped_users = sorted(set(plan.skipped_users))
         plan.unnamed_on_source = sorted(set(plan.unnamed_on_source))
         return plan

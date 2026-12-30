@@ -123,3 +123,11 @@ def test_export_then_plan_maps_ids_by_path_and_reports_what_is_missing(tmp_path)
     assert participants[0]["name"] == participants[0]["loginId"] == "Ann Smith (ANN1)"  # the target's name
     assert not plan.ok
     assert "Applications(" not in "".join(target.rest.calls)  # planning reads nothing from the plan service
+
+
+def test_similar_names_repairs_accents_and_encoding_but_only_suggests():
+    from pypaw.applications import similar_names
+
+    names = ["Finance - Societe", "Finance - Admin", "FINANCE - SOCIÃ©TÃ©"]
+    assert similar_names("Finance - Société", names)[:2] == ["Finance - Societe", "FINANCE - SOCIÃ©TÃ©"]
+    assert similar_names("Sales", names) == []
