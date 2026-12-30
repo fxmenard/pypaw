@@ -309,3 +309,12 @@ def test_job_not_found_is_not_success_and_resume_skips_sections(monkeypatch):
     with __import__("pytest").raises(PAWRestException, match="tasks not confirmed"):
         apps.import_application(plan, dry_run=False, resume_id="app1")
     assert len(patches) == 1 and patches[0][0]["op"] == "replace"  # tasks only, sections not sent again
+
+
+def test_folder_mapper_moves_only_paths_under_the_source_folder():
+    from pypaw.applications import folder_mapper
+
+    rename = folder_mapper({"shared/Sales": "shared/Test/Sales", "/shared/Sales/Old/": "shared/Archive"})
+    assert rename("/shared/Sales/Home") == "/shared/Test/Sales/Home"
+    assert rename("/shared/sales/Old/Report") == "/shared/Archive/Report"  # longest match, any case
+    assert rename("/shared/Salesforce/X") == "/shared/Salesforce/X"  # a prefix of a name is not a folder

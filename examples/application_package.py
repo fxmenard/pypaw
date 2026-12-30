@@ -4,6 +4,8 @@ Usage (session login, PAW_USER):
 
     python examples/application_package.py export <app id> --env UAT        # -> packages/apps/<name>/
     python examples/application_package.py plan packages/apps/<name> --env DEV
+    python examples/application_package.py plan packages/apps/<name> --env DEV --map-folder "shared/A=shared/Test/A"
+        # --map-folder: the assets of folder A were delivered under shared/Test/A
     python examples/application_package.py create packages/apps/<name> --env DEV --name "Test copy" [--apply]
         # the application (closed), its permissions, its sections, their tasks; nobody notified
     python examples/application_package.py update packages/apps/<name> --env DEV [--delete-extra-sections] [--apply]
@@ -21,7 +23,7 @@ from pathlib import Path
 import envconfig
 from connect import connect
 
-from pypaw.applications import safe_name
+from pypaw.applications import folder_mapper, safe_name
 
 
 def main():
@@ -34,6 +36,13 @@ def main():
         help="plan: leave out groups missing on the target instead of stopping (tasks and rights lose them)",
     )
     parser.add_argument("--name", help="create: name of the new application (default: the source's)")
+    parser.add_argument(
+        "--map-folder",
+        action="append",
+        default=[],
+        metavar="SOURCE=TARGET",
+        help="plan/create/update: look for the assets of SOURCE folder under TARGET (repeatable)",
+    )
     parser.add_argument("--no-remap", action="store_true", help="plan/create: keep TM1 instance names unchanged")
     parser.add_argument(
         "--delete-extra-sections", action="store_true", help="update: remove sections the source does not have"
@@ -63,7 +72,18 @@ def main():
     rename = None
     if args.env and not args.no_remap:
         rename = envconfig.naming(envconfig.load(args.config)).renamer(args.env)
-    plan = paw.applications.plan_import(args.what, skip_missing_groups=args.skip_missing_groups, rename_instance=rename)
+    folders = {}
+    for item in args.map_folder:
+        source, sep, target = item.partition("=")
+        if not sep or not source.strip() or not target.strip():
+            parser.error(f"--map-folder takes SOURCE=TARGET, not {item!r}")
+        folders[source] = target
+    plan = paw.applications.plan_import(
+        args.what,
+        rename_path=folder_mapper(folders) if folders else None,
+        skip_missing_groups=args.skip_missing_groups,
+        rename_instance=rename,
+    )
     if args.action == "update":
         update(paw, plan, args)
         paw.logout()

@@ -940,5 +940,21 @@ def permissions_body(body: Dict[str, Any]) -> Dict[str, Any]:
     return {"inherit": bool(body.get("inherit", False)), "add_permissions": entries}
 
 
+def folder_mapper(mappings: Dict[str, str]) -> Callable[[str], str]:
+    """``rename_path`` for :meth:`ApplicationService.plan_import` from ``{source folder: target
+    folder}``: an asset under a source folder is looked for under the target one (the longest
+    source folder that matches wins; case is ignored; other paths stay as they are)."""
+    pairs = sorted(((k.strip("/"), v.strip("/")) for k, v in mappings.items()), key=lambda kv: -len(kv[0]))
+
+    def rename(path: str) -> str:
+        bare = path.strip("/")
+        for source, target in pairs:
+            if bare.lower() == source.lower() or bare.lower().startswith(source.lower() + "/"):
+                return "/" + target + bare[len(source) :]
+        return path
+
+    return rename
+
+
 def safe_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name or "application")

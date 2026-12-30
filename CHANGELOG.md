@@ -30,7 +30,8 @@ All notable changes to this project are documented here. The format follows
   another PAW and reports what is missing. `create()` (dry run by default) creates the
   application without its tasks, as the PAW page does, then sets its permissions;
   `add_sections()` (dry run by default, nobody notified) adds its sections without tasks.
-  `plan_import(rename_instance=)` renames the TM1 instances of the sections' data scopes.
+  `plan_import(rename_path=folder_mapper({...}))` (`--map-folder SOURCE=TARGET`) finds the
+  assets under another folder of the target. `plan_import(rename_instance=)` renames the TM1 instances of the sections' data scopes.
   `add_tasks()` fills each section with its tasks (asset ids of the target; a book's saved
   tab is kept only if the target book has it), and `import_application()` chains all
   steps, dry run by default. `plan_update()` / `update()` align an existing application
