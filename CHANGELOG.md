@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
   just after it was written. The README explains how to keep it private on Windows.
 
 ### Fixed
+- `cleanup_instances.py --grant-access`: a PAW administrator can repair assets in folders
+  closed to them; permissions are put back at the end.
 - Every example script now honours `--env NAME`; some (`find_applications.py`,
   `inspect_asset.py`, ...) ignored it and asked for `PAW_HOST`.
 - Backups taken during `--grant-access` (permissions before a change, deleted assets) now
