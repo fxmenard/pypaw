@@ -5,6 +5,7 @@ Usage (session login, PAW_USER):
     python examples/application_package.py export <app id> --env UAT        # -> packages/apps/<name>/
     python examples/application_package.py plan packages/apps/<name> --env DEV
     python examples/application_package.py create packages/apps/<name> --env DEV --name "Test copy" [--apply]
+        # the application (closed), its permissions, its sections, their tasks; nobody notified
 
 ``export`` saves the application, its permissions by name and the path of every asset its
 tasks open. ``plan`` finds those assets by path on the target PAW, and the users and groups
@@ -33,9 +34,6 @@ def main():
     )
     parser.add_argument("--name", help="create: name of the new application (default: the source's)")
     parser.add_argument("--no-remap", action="store_true", help="plan/create: keep TM1 instance names unchanged")
-    parser.add_argument(
-        "--sections", action="store_true", help="create: also add the sections (without their tasks) [untested]"
-    )
     parser.add_argument("--apply", action="store_true", help="create: really create it (after confirmation)")
     parser.add_argument("--out", type=Path, help="export: directory (default packages/apps/<name>)")
     envconfig.add_arguments(parser)
@@ -84,6 +82,10 @@ def main():
         for who in plan.missing_principals[:40]:
             close = plan.group_suggestions.get(who.split(":", 1)[1])
             print(f"    {who}" + (f"   (close names here, to check: {'; '.join(close)})" if close else ""))
+    if plan.dropped_tabs:
+        print("\nTasks whose saved tab is not in the target book (they will open on the first tab):")
+        for line in plan.dropped_tabs:
+            print(f"    {line}")
     if plan.instances:
         print("\nTM1 instances in the sections' data scopes:")
         for old, new in plan.instances:
@@ -119,23 +121,22 @@ def main():
 
 
 def create(paw, plan, args):
-    """Create the application, without its tasks (adding them is not built yet)."""
-    preview = paw.applications.create(plan, name=args.name, dry_run=True)
-    body, rights = preview["post"], preview["permissions"]
+    """Create the application on this PAW: application (closed), sections, tasks, permissions."""
+    steps = paw.applications.import_application(plan, name=args.name, dry_run=True)
+    body, rights = steps["create"]["post"], steps["create"]["permissions"]
     content = body["planContent"]
-    print(f"Would create application {body['name']!r} on {args.env or 'this PAW'}, closed, WITHOUT its tasks")
+    sections = [u for phase in steps["sections"]["patch"][0]["value"] for u in phase["workUnits"]]
+    tasks = sum(len(op["value"]) for op in steps["tasks"]["patch"])
+    print(f"Would create application {body['name']!r} on {args.env or 'this PAW'}, closed, nobody notified:")
+    people = content.get("participants", {})
     print(
-        f"  participants: {len(content.get('participants', {}).get('users', []))} users, "
-        f"{len(content.get('participants', {}).get('groups', []))} groups; logo {len(content.get('logo', '')):,} chars"
+        f"  1. the application: {len(people.get('users', []))} participant users, "
+        f"{len(people.get('groups', []))} groups, logo {len(content.get('logo', '')):,} chars"
     )
-    print(f"  permissions: inherit={rights['inherit']}, {len(rights['add_permissions'])} entries")
-    sections = paw.applications.add_sections("<new id>", plan.definition, dry_run=True)["patch"][0]["value"]
-    units = [u for phase in sections for u in phase["workUnits"]]
-    if args.sections:
-        print(
-            f"  then {len(units)} sections, without tasks, nobody notified: "
-            + ", ".join(str(u.get("name")) for u in units[:10])
-        )
+    print(f"  2. its permissions: inherit={rights['inherit']}, {len(rights['add_permissions'])} entries")
+    print(f"  3. {len(sections)} sections: " + ", ".join(str(u.get("name")) for u in sections[:10]))
+    print(f"  4. {tasks} tasks in {len(steps['tasks']['patch'])} sections")
+    print("  Not copied: announcements, the plan's run state (open/submitted tasks, history).")
     if not plan.ok:
         raise SystemExit("Not ready (missing assets or groups, see `plan`): nothing created.")
     if not args.apply:
@@ -145,11 +146,14 @@ def create(paw, plan, args):
     if answer.strip().lower() != "yes":
         print("Cancelled, nothing was created.")
         return
-    result = paw.applications.create(plan, name=args.name, dry_run=False)
-    print(f"Created, id {result['id']}; permissions {'set' if rights['add_permissions'] else 'left as PAW made them'}")
-    if args.sections and result["id"]:
-        added = paw.applications.add_sections(result["id"], plan.definition, dry_run=False)
-        print(f"Sections added (job {added['job']}, status {added.get('status', 'unknown')})")
+    created = paw.applications.create(plan, name=args.name, dry_run=False)
+    print(f"  created, id {created['id']}")
+    if not created["id"]:
+        raise SystemExit("PAW gave no id for the new application: stopped before sections and tasks.")
+    added = paw.applications.add_sections(created["id"], plan.definition, dry_run=False)
+    print(f"  sections added (job status {added.get('status') or 'unknown'})")
+    filled = paw.applications.add_tasks(created["id"], plan.definition, dry_run=False)
+    print(f"  tasks added (job status {filled.get('status') or 'unknown'})")
     print("Check it in Applications and Plans; delete it there when the test is over.")
 
 

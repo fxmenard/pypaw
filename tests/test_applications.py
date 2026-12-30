@@ -99,7 +99,7 @@ def test_export_then_plan_maps_ids_by_path_and_reports_what_is_missing(tmp_path)
         [Group(id="SRCGROUP0001", name="Planners")],
     )
     saved = ApplicationService(source).export(APP, tmp_path)
-    assert [r["path"] for r in saved["references"]] == ["/shared/Sales/Home", "/x"]
+    assert [r["path"] for r in saved["references"]] == ["/shared/Sales/Home", "/x/Gone"]  # task path = folder
     assert json.loads((tmp_path / "application.json").read_text("utf-8"))["name"] == "Planning"
 
     target_book = Asset(id="cccccccc-0000-4000-8000-000000000001", name="Home", type="dashboard")
@@ -115,7 +115,7 @@ def test_export_then_plan_maps_ids_by_path_and_reports_what_is_missing(tmp_path)
     plan = ApplicationService(target).plan_import(tmp_path)
     task = plan.definition["Workflows"][0]["phases"][0]["workUnits"][0]["tasks"][0]
     assert task["assetId"] == target_book.id
-    assert plan.missing_assets == ["/x"]
+    assert plan.missing_assets == ["/x/Gone"]
     assert plan.missing_principals == ["group:Planners"]
     participants = plan.definition["planContent"]["participants"]["users"]
     assert [p["id"] for p in participants] == ["v" * 24]  # found by login; the missing user is left out
@@ -207,3 +207,30 @@ def test_phases_patch_drops_ids_and_tasks_and_plan_renames_data_scope_instances(
     )
     assert plan.instances == [("SALESDEV", "SALESQAL")]
     assert plan.definition["Workflows"][0]["phases"][0]["workUnits"][0]["dataScope"][0]["tm1Server"] == "SALESQAL"
+
+
+def test_full_import_dry_run_and_task_paths_and_tabs(tmp_path):
+    d = definition()
+    unit = d["Workflows"][0]["phases"][0]["workUnits"][0]
+    unit["name"] = "Section"
+    unit["tasks"][0].update({"path": "/shared/Sales", "selectedTabId": "tab9"})
+    source = paw(
+        {BOOK_SRC: Asset(id=BOOK_SRC, name="Home", type="dashboard", path="/shared/Sales/Home")},
+        {},
+        {"Applications(": d, "/permissions/application/": {}},
+        [],
+        [Group(id="SRCGROUP0001", name="Planners")],
+    )
+    ApplicationService(source).export(APP, tmp_path)
+    book = Asset(id="cccccccc-0000-4000-8000-000000000001", name="Home", type="dashboard")
+    target = paw({}, {"shared": [Asset(id="f" * 24, name="Sales", type="folder")], "f" * 24: [book]}, {}, [], [])
+    target.content.get_content = lambda asset_id: {"tabs": [{"id": "tab1"}]}  # tab9 is not there
+    plan = ApplicationService(target).plan_import(tmp_path, skip_missing_groups=True)
+    task = plan.definition["Workflows"][0]["phases"][0]["workUnits"][0]["tasks"][0]
+    assert task["path"] == "/shared/Sales" and "selectedTabId" not in task  # folder; unknown tab dropped
+    assert plan.dropped_tabs == ["/shared/Sales/Home: tab tab9 not in the target book"]
+    steps = ApplicationService(target).import_application(plan, name="Copy")
+    assert steps["create"]["id"] is None and steps["sections"]["patch"][0]["op"] == "add"
+    replace = steps["tasks"]["patch"][0]
+    assert replace["op"] == "replace" and replace["path"] == "/phases/<phase 1>/workUnits/<section 1>/tasks"
+    assert all("id" not in t for t in replace["value"])

@@ -29,7 +29,9 @@ All notable changes to this project are documented here. The format follows
   application without its tasks, as the PAW page does, then sets its permissions;
   `add_sections()` (dry run by default, nobody notified) adds its sections without tasks.
   `plan_import(rename_instance=)` renames the TM1 instances of the sections' data scopes.
-  Adding tasks and updating an existing application are not built yet. Examples: `find_applications.py`
+  `add_tasks()` fills each section with its tasks (asset ids of the target; a book's saved
+  tab is kept only if the target book has it), and `import_application()` chains all
+  steps, dry run by default. Updating an existing application is not built yet. Examples: `find_applications.py`
   (list and summarize), `application_package.py export|plan`.
 - `paw.packages` (`pypaw.packages.PackageService`): package export and import as a
   library API. `plan()` returns an `ImportPlan` to inspect (counts, permission changes,

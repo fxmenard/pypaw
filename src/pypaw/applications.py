@@ -114,6 +114,7 @@ class ApplicationPlan:
     missing_principals: List[str] = field(default_factory=list)  # groups not on this PAW: they block
     skipped_users: List[str] = field(default_factory=list)  # users not on this PAW: left out, reported
     unnamed_on_source: List[str] = field(default_factory=list)  # ids the source could not name (deleted?)
+    dropped_tabs: List[str] = field(default_factory=list)  # selectedTabId not found in the target book
     instances: List[Any] = field(default_factory=list)  # (source, target) TM1 instances in data scopes
     skipped_groups: List[str] = field(default_factory=list)  # left out (skip_missing_groups)
     affected_tasks: List[str] = field(default_factory=list)  # "<task group>: loses group <name>"
@@ -282,7 +283,8 @@ class ApplicationService:
             asset_id = task.get("assetId")
             if not asset_id:
                 continue
-            path, kind = task.get("path"), task.get("type")
+            folder, kind = task.get("path"), task.get("type")
+            path = f"{folder.rstrip('/')}/{task.get('name')}" if folder and task.get("name") else None
             try:
                 asset = self._paw.content.get(asset_id)
                 path, kind = asset.path or path, asset.type or kind
@@ -368,12 +370,11 @@ class ApplicationService:
         dry_run: bool = True,
         timeout: float = 120,
     ) -> Dict[str, Any]:
-        """Add the sections of ``definition`` to the (new) application ``app_id``: ``PATCH
+        """Add the sections of ``definition``, without tasks, to the (new) application ``app_id``: ``PATCH
         Applications('<id>')/Workflows('<id>')`` with :func:`phases_patch`, then wait on the
         ``Asynch('<id>')`` job PAW answers with. The workflow is the one PAW made with the
         application, read back here. ``notify=False`` (the page sends true) so that an import
         tells nobody [Untested]. ``dry_run`` (the default) only returns what would be sent."""
-        import time
 
         patch = phases_patch(definition, include_tasks)
         result: Dict[str, Any] = {"patch": patch, "workflow_id": None, "job": None}
@@ -387,7 +388,13 @@ class ApplicationService:
         result["workflow_id"] = workflows[0]["id"]
         url = f"{self._url}/Applications('{app_id}')/Workflows('{result['workflow_id']}')"
         params = {"$locale": "en-US", "$notify": str(bool(notify)).lower()}
-        answer = self._paw.rest.PATCH(url, json=patch, params=params)
+        result.update(self._wait(self._paw.rest.PATCH(url, json=patch, params=params), timeout))
+        return result
+
+    def _wait(self, answer: Any, timeout: float) -> Dict[str, Any]:
+        """Follow the ``Asynch('<id>')`` job a plan-service PATCH answers with."""
+        import time
+
         job = None
         try:
             body = answer.json()
@@ -397,7 +404,7 @@ class ApplicationService:
         location = answer.headers.get("Location", "") if hasattr(answer, "headers") else ""
         match = re.search(r"Asynch\('([^']+)'\)", location)
         job = job or (match.group(1) if match else None)
-        result["job"] = job
+        result: Dict[str, Any] = {"job": job, "status": None}
         deadline = time.monotonic() + timeout
         while job and time.monotonic() < deadline:
             state = self._paw.rest.GET(f"{self._url}/Asynch('{job}')").json()
@@ -406,9 +413,64 @@ class ApplicationService:
             if status in ("done", "completed", "complete", "succeeded", "success", "finished"):
                 break
             if status in ("failed", "error", "cancelled", "canceled"):
-                raise PAWRestException(f"adding sections failed: {json.dumps(state)[:300]}", 0)
+                raise PAWRestException(f"plan service job failed: {json.dumps(state)[:300]}", 0)
             time.sleep(1)
         return result
+
+    def add_tasks(
+        self, app_id: str, definition: Dict[str, Any], notify: bool = False, dry_run: bool = True, timeout: float = 120
+    ) -> Dict[str, Any]:
+        """Put the tasks of ``definition`` in the sections of application ``app_id``, matched by
+        position (and checked by name): one ``replace`` of ``/phases/<id>/workUnits/<id>/tasks``
+        per section, as the page does [Observed]. ``dry_run`` reads nothing and returns the patch
+        with placeholders for the ids PAW gave the sections."""
+        source = [
+            (p_index, u_index, unit)
+            for workflow in (definition.get("Workflows") or [])[:1]
+            for p_index, phase in enumerate(workflow.get("phases") or [])
+            for u_index, unit in enumerate(phase.get("workUnits") or [])
+        ]
+        if dry_run:
+            ids = {(p, u): (f"<phase {p + 1}>", f"<section {u + 1}>") for p, u, _ in source}
+            workflow_id = "<workflow>"
+        else:
+            target = self.get(app_id).get("Workflows") or []
+            if len(target) != 1:
+                raise PAWRestException(f"expected one workflow on the application, found {len(target)}", 0)
+            workflow_id = target[0].get("id")
+            ids = {}
+            for p, phase in enumerate(target[0].get("phases") or []):
+                for u, unit in enumerate(phase.get("workUnits") or []):
+                    ids[(p, u)] = (phase.get("id"), unit.get("id"), unit.get("name"))
+        patch = []
+        for p, u, unit in source:
+            if (p, u) not in ids:
+                raise PAWRestException(f"section {unit.get('name')!r} is not on the application: add sections first", 0)
+            phase_id, unit_id = ids[(p, u)][:2]
+            if not dry_run and ids[(p, u)][2] != unit.get("name"):
+                raise PAWRestException(f"sections do not match by name at position {u + 1}: nothing sent", 0)
+            tasks = [{k: v for k, v in t.items() if k != "id"} for t in unit.get("tasks") or []]
+            if tasks:
+                patch.append({"op": "replace", "path": f"/phases/{phase_id}/workUnits/{unit_id}/tasks", "value": tasks})
+        result: Dict[str, Any] = {"patch": patch, "workflow_id": workflow_id, "job": None}
+        if dry_run or not patch:
+            return result
+        url = f"{self._url}/Applications('{app_id}')/Workflows('{workflow_id}')"
+        params = {"$locale": "en-US", "$notify": str(bool(notify)).lower()}
+        result.update(self._wait(self._paw.rest.PATCH(url, json=patch, params=params), timeout))
+        return result
+
+    def import_application(
+        self, plan: ApplicationPlan, name: Optional[str] = None, dry_run: bool = True
+    ) -> Dict[str, Any]:
+        """Create the application of ``plan`` (closed), then its sections, then their tasks, then
+        nothing else: announcements and the plan's run state are not copied. Each step's request
+        is returned; with ``dry_run`` (the default) nothing is sent. Stops at the first failure."""
+        steps: Dict[str, Any] = {"create": self.create(plan, name=name, dry_run=dry_run)}
+        app_id = steps["create"]["id"] or "<new application>"
+        steps["sections"] = self.add_sections(app_id, plan.definition, dry_run=dry_run)
+        steps["tasks"] = self.add_tasks(app_id, plan.definition, dry_run=dry_run)
+        return steps
 
     # import plan -----------------------------------------------------------------------------
     def plan_import(
@@ -451,6 +513,7 @@ class ApplicationService:
         plan.instances = sorted(set(plan.instances))
 
         by_location = {r["location"]: r for r in saved.get("references", [])}
+        contents: Dict[str, str] = {}
         for location, task in _tasks(definition):
             ref = by_location.get(location)
             if not ref or not task.get("assetId"):
@@ -465,8 +528,18 @@ class ApplicationService:
                 plan.missing_assets.append(target_path)
                 continue
             task["assetId"] = asset.id
-            if "path" in task:
-                task["path"] = target_path
+            if "path" in task:  # the task's path is the asset's FOLDER [Observed]
+                task["path"] = "/" + target_path.strip("/").rpartition("/")[0]
+            tab = task.get("selectedTabId")
+            if tab:
+                if asset.id not in contents:
+                    try:
+                        contents[asset.id] = json.dumps(self._paw.content.get_content(asset.id))
+                    except PAWRestException:
+                        contents[asset.id] = ""
+                if f'"{tab}"' not in contents[asset.id]:
+                    del task["selectedTabId"]  # the book opens on its first tab instead
+                    plan.dropped_tabs.append(f"{target_path}: tab {tab} not in the target book")
 
         groups = {(g.name or "").lower(): g for g in self._paw.groups.get_all()}
         by_login, by_name = {}, {}
