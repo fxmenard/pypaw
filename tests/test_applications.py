@@ -177,10 +177,13 @@ def test_create_is_a_dry_run_by_default_and_sends_the_page_shapes(tmp_path, monk
         "add_permissions": [{"users": ["v" * 24], "teams": [], "permissions": ["list", "open"]}],
     }
     with __import__("pytest").raises(PAWRestException, match="session login"):
-        apps.create(plan, name="Planning copy", dry_run=False)
+        apps.create(plan, name="Planning copy", dry_run=False, me={"id": "m" * 24})
     target.rest.auth = pypaw.auth.SessionLogin.__new__(pypaw.auth.SessionLogin)
-    result = apps.create(plan, name="Planning copy", dry_run=False)
-    assert result["id"] == "new-id"
+    me = {"name": "Me (ME1)", "wa-user-id": "ME1", "id": "m" * 24}
+    result = apps.create(plan, name="Planning copy", dry_run=False, me=me)
+    assert result["id"] == "new-id" and result["added_me"]
+    assert me in sent[0][2]["planContent"]["participants"]["users"]  # PAW demands the logged-in user
+    apps.set_permissions("new-id", result["permissions"])
     assert [s[0] for s in sent] == ["POST", "PATCH"] and sent[1][1].endswith("/permissions/application/new-id")
 
 
@@ -260,3 +263,18 @@ def test_plan_update_aligns_by_section_name_keeps_extras_and_warns(tmp_path):
     removing = apps.plan_update(plan, delete_extra_sections=True)
     assert {"op": "remove", "path": "/phases/ph/workUnits/u2"} in removing["workflow_ops"]
     assert any("remove section" in u for u in removing["untested"])
+
+
+def test_import_stops_with_the_steps_done_when_a_later_step_fails(tmp_path, monkeypatch):
+    import pypaw.auth
+    from pypaw.applications import ApplicationImportError, ApplicationPlan
+
+    plan = ApplicationPlan("Planning", "/shared/Planning", definition())
+    target = paw({}, {"shared": []}, {}, [], [])
+    target.rest.auth = pypaw.auth.SessionLogin.__new__(pypaw.auth.SessionLogin)
+    target.rest.POST = lambda url, json=None: types.SimpleNamespace(json=lambda: {"id": "new-id"})
+    apps = ApplicationService(target)
+    monkeypatch.setattr(apps, "_me", lambda: {"name": "Me", "wa-user-id": "ME1", "id": "m" * 24})
+    with __import__("pytest").raises(ApplicationImportError) as failure:
+        apps.import_application(plan, name="Copy", dry_run=False)  # reading the new app fails: 404
+    assert failure.value.steps["done"] == ["application"] and failure.value.steps["create"]["id"] == "new-id"

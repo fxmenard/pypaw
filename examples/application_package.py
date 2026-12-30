@@ -38,6 +38,7 @@ def main():
     parser.add_argument(
         "--delete-extra-sections", action="store_true", help="update: remove sections the source does not have"
     )
+    parser.add_argument("--keep-me", action="store_true", help="create: stay in the participants at the end")
     parser.add_argument("--apply", action="store_true", help="create: really create it (after confirmation)")
     parser.add_argument("--out", type=Path, help="export: directory (default packages/apps/<name>)")
     envconfig.add_arguments(parser)
@@ -130,6 +131,8 @@ def main():
 
 def create(paw, plan, args):
     """Create the application on this PAW: application (closed), sections, tasks, permissions."""
+    from pypaw.applications import ApplicationImportError
+
     steps = paw.applications.import_application(plan, name=args.name, dry_run=True)
     body, rights = steps["create"]["post"], steps["create"]["permissions"]
     content = body["planContent"]
@@ -141,9 +144,12 @@ def create(paw, plan, args):
         f"  1. the application: {len(people.get('users', []))} participant users, "
         f"{len(people.get('groups', []))} groups, logo {len(content.get('logo', '')):,} chars"
     )
-    print(f"  2. its permissions: inherit={rights['inherit']}, {len(rights['add_permissions'])} entries")
-    print(f"  3. {len(sections)} sections: " + ", ".join(str(u.get("name")) for u in sections[:10]))
-    print(f"  4. {tasks} tasks in {len(steps['tasks']['patch'])} sections")
+    if steps["create"]["added_me"]:
+        print("     you are added to the participants (PAW refuses an application without the logged-in user);")
+        print("     taken out again at the end" + (" (--keep-me: no)" if args.keep_me else ", if PAW lets it"))
+    print(f"  2. {len(sections)} sections: " + ", ".join(str(u.get("name")) for u in sections[:10]))
+    print(f"  3. {tasks} tasks in {len(steps['tasks']['patch'])} sections")
+    print(f"  4. its permissions, last: inherit={rights['inherit']}, {len(rights['add_permissions'])} entries")
     print("  Not copied: announcements, the plan's run state (open/submitted tasks, history).")
     if not plan.ok:
         raise SystemExit("Not ready (missing assets or groups, see `plan`): nothing created.")
@@ -154,14 +160,19 @@ def create(paw, plan, args):
     if answer.strip().lower() != "yes":
         print("Cancelled, nothing was created.")
         return
-    created = paw.applications.create(plan, name=args.name, dry_run=False)
-    print(f"  created, id {created['id']}")
-    if not created["id"]:
-        raise SystemExit("PAW gave no id for the new application: stopped before sections and tasks.")
-    added = paw.applications.add_sections(created["id"], plan.definition, dry_run=False)
-    print(f"  sections added (job status {added.get('status') or 'unknown'})")
-    filled = paw.applications.add_tasks(created["id"], plan.definition, dry_run=False)
-    print(f"  tasks added (job status {filled.get('status') or 'unknown'})")
+    try:
+        done = paw.applications.import_application(plan, name=args.name, dry_run=False, keep_me=args.keep_me)
+    except ApplicationImportError as e:
+        new_id = (e.steps.get("create") or {}).get("id")
+        print(f"\nFAILED: {e.message}")
+        if new_id:
+            print(f"Done before the failure: {', '.join(e.steps['done'])}. The application exists (id {new_id}):")
+            print(f"  delete {body['name']!r} in Applications and Plans, then run create again.")
+        else:
+            print("Nothing was created.")
+        raise SystemExit(1) from None
+    print(f"\nCreated {body['name']!r}, id {done['create']['id']}: {', '.join(done['done'])}")
+    print(f"  you: {done['me']}")
     print("Check it in Applications and Plans; delete it there when the test is over.")
 
 

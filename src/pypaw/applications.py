@@ -252,6 +252,15 @@ def _drop_skipped(definition: Dict[str, Any], users_only: bool = False) -> List[
     return unassigned
 
 
+class ApplicationImportError(PAWRestException):
+    """An import that stopped part way: ``steps`` says what was done (``steps["done"]``) and the
+    new application's id (``steps["create"]["id"]``), so that it can be cleaned."""
+
+    def __init__(self, message: str, steps: Dict[str, Any]):
+        super().__init__(message, 0)
+        self.steps = steps
+
+
 class ApplicationService:
     """Read Workspace applications and prepare moving them between PAWs (see the module doc)."""
 
@@ -339,19 +348,46 @@ class ApplicationService:
         return document
 
     # write -----------------------------------------------------------------------------------
-    def create(self, plan: ApplicationPlan, name: Optional[str] = None, dry_run: bool = True) -> Dict[str, Any]:
-        """Create the application of ``plan`` on this PAW (session login), without its tasks.
+    def _me(self) -> Dict[str, Any]:
+        """The logged-in user as a participant entry (PAW refuses an application without them)."""
+        me = self._paw.users.get_current()
+        principals = Principals.load(self._paw)
+        content_id = principals.user_id_for(me.id)
+        if not content_id:
+            raise PAWRestException("cannot tell the logged-in user's permissions id", 0)
+        name = f"{me.name} ({me.login_id})" if me.name and me.login_id else (me.name or me.login_id or "")
+        return {"name": name, "wa-user-id": me.id, "id": content_id}
 
-        ``dry_run`` (the default) only returns what would be sent. Refused when the plan is not
-        ready, or when an application already sits at the same path (updating one is not built).
-        Returns ``{"post": body, "permissions": body, "id": new id or None}``.
+    def create(
+        self, plan: ApplicationPlan, name: Optional[str] = None, dry_run: bool = True, me: Optional[dict] = None
+    ) -> Dict[str, Any]:
+        """Create the application of ``plan`` on this PAW (session login), closed, without sections,
+        tasks or permissions (see :meth:`import_application` for the whole sequence).
+
+        PAW refuses an application whose participants do not include the logged-in user (403):
+        they are added when missing, and ``result["added_me"]`` says so. ``dry_run`` (the default)
+        only returns what would be sent. Refused when the plan is not ready or the name is taken.
+        Returns ``{"post": body, "permissions": body, "id": new id or None, "added_me": bool}``.
         """
         from pypaw.auth import SessionLogin
 
         target_name = name or plan.name
         body = creation_body(plan.definition, target_name)
         rights = permissions_body(plan.permissions or {"permissions": [], "inherit": True})
-        result = {"post": body, "permissions": rights, "id": None}
+        result = {"post": body, "permissions": rights, "id": None, "added_me": False}
+        participants = body["planContent"].setdefault("participants", {})
+        users = participants.setdefault("users", [])
+        if me is None:
+            try:
+                me = self._me()  # a read: also in a dry run, so that the preview says it
+            except (PAWRestException, AttributeError):
+                if not dry_run:
+                    raise
+        if me is not None and not any(u.get("id") == me["id"] for u in users):
+            users.append(dict(me))
+            result["added_me"] = True
+        elif me is None:
+            result["added_me"] = None  # not known in a dry run without a lookup
         if dry_run:
             return result
         if not plan.ok:
@@ -360,15 +396,27 @@ class ApplicationService:
 
         folder = (plan.path or "/shared/x").rsplit("/", 1)[0]
         if _Locator(self._paw).find(f"{folder}/{target_name}") is not None:
-            raise PAWRestException(f"{folder}/{target_name} already exists; updating is not built", 0)
+            raise PAWRestException(f"{folder}/{target_name} already exists; use update", 0)
         if not isinstance(getattr(self._paw.rest, "auth", None), SessionLogin):
             raise PAWRestException("creating an application needs a session login (PAW_USER)", 0)
         created = self._paw.rest.POST(f"{self._url}/Applications", json=body).json()
         result["id"] = created.get("id") if isinstance(created, dict) else None
-        if result["id"] and rights["add_permissions"]:
-            url = f"{self._paw.rest.root_url}/neo/idvisualizations/c/v2/permissions/application/{result['id']}"
-            self._paw.rest.PATCH(url, json=rights)
         return result
+
+    def set_permissions(self, app_id: str, rights: Dict[str, Any]) -> None:
+        """PATCH the application's permissions in the page's shape (:func:`permissions_body`). PAW
+        only adds entries this way [Observed]; removing one is not known."""
+        if rights.get("add_permissions"):
+            url = f"{self._paw.rest.root_url}/neo/idvisualizations/c/v2/permissions/application/{app_id}"
+            self._paw.rest.PATCH(url, json=rights)
+
+    def set_participants(self, app_id: str, participants: Dict[str, Any], notify: bool = False) -> None:
+        """Replace the participants (``add`` on ``/planContent/participants`` [Untested])."""
+        url = f"{self._url}/Applications('{app_id}')"
+        params = {"$locale": "en-US", "$notify": str(bool(notify)).lower()}
+        self._paw.rest.PATCH(
+            url, json=[{"op": "add", "path": "/planContent/participants", "value": participants}], params=params
+        )
 
     def add_sections(
         self,
@@ -470,15 +518,45 @@ class ApplicationService:
         return result
 
     def import_application(
-        self, plan: ApplicationPlan, name: Optional[str] = None, dry_run: bool = True
+        self, plan: ApplicationPlan, name: Optional[str] = None, dry_run: bool = True, keep_me: bool = False
     ) -> Dict[str, Any]:
-        """Create the application of ``plan`` (closed), then its sections, then their tasks, then
-        nothing else: announcements and the plan's run state are not copied. Each step's request
-        is returned; with ``dry_run`` (the default) nothing is sent. Stops at the first failure."""
-        steps: Dict[str, Any] = {"create": self.create(plan, name=name, dry_run=dry_run)}
-        app_id = steps["create"]["id"] or "<new application>"
-        steps["sections"] = self.add_sections(app_id, plan.definition, dry_run=dry_run)
-        steps["tasks"] = self.add_tasks(app_id, plan.definition, dry_run=dry_run)
+        """Create the application of ``plan``: the application (closed; the logged-in user added
+        to its participants if needed, as PAW demands), its sections, their tasks, then its
+        permissions, last, so that the steps before are not refused. Then, unless ``keep_me``,
+        the logged-in user is taken out of the participants again when the source did not have
+        them [Untested: PAW may refuse; then ``steps["me"]`` says they stayed]. The rights PAW
+        gives the creator cannot be removed this way. Announcements and the plan's run state are
+        not copied. With ``dry_run`` (the default) nothing is sent.
+
+        On a failure, :class:`ApplicationImportError` carries the steps done so far
+        (``error.steps``, with the new application's id) so that the caller can say what to clean.
+        """
+        steps: Dict[str, Any] = {"done": []}
+        try:
+            steps["create"] = self.create(plan, name=name, dry_run=dry_run)
+            app_id = steps["create"]["id"] or "<new application>"
+            if not dry_run:
+                if not steps["create"]["id"]:
+                    raise PAWRestException("PAW gave no id for the new application", 0)
+                steps["done"].append("application")
+            steps["sections"] = self.add_sections(app_id, plan.definition, dry_run=dry_run)
+            if not dry_run:
+                steps["done"].append("sections")
+            steps["tasks"] = self.add_tasks(app_id, plan.definition, dry_run=dry_run)
+            if not dry_run:
+                steps["done"].append("tasks")
+                self.set_permissions(app_id, steps["create"]["permissions"])
+                steps["done"].append("permissions")
+            steps["me"] = "kept" if keep_me or steps["create"]["added_me"] is False else "would be removed"
+            if not dry_run and steps["create"]["added_me"] and not keep_me:
+                original = copy.deepcopy((plan.definition.get("planContent") or {}).get("participants") or {})
+                try:
+                    self.set_participants(app_id, original)
+                    steps["me"] = "removed from the participants"
+                except PAWRestException as e:
+                    steps["me"] = f"kept in the participants: PAW refused to remove them (HTTP {e.status_code})"
+        except PAWRestException as e:
+            raise ApplicationImportError(str(e), steps) from e
         return steps
 
     def plan_update(
