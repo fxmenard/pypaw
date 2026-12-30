@@ -131,3 +131,22 @@ def test_similar_names_repairs_accents_and_encoding_but_only_suggests():
     names = ["Finance - Societe", "Finance - Admin", "FINANCE - SOCIÃ©TÃ©"]
     assert similar_names("Finance - Société", names)[:2] == ["Finance - Societe", "FINANCE - SOCIÃ©TÃ©"]
     assert similar_names("Sales", names) == []
+
+
+def test_missing_group_blocks_unless_skipped_and_unassigned_tasks_are_named(tmp_path):
+    source = paw(
+        {BOOK_SRC: Asset(id=BOOK_SRC, name="Home", type="dashboard", path="/shared/Sales/Home")},
+        {},
+        {"Applications(": definition(), "/permissions/application/": {"inherit": True, "permissions": []}},
+        [],
+        [Group(id="SRCGROUP0001", name="Planners")],
+    )
+    ApplicationService(source).export(APP, tmp_path)
+    target = paw({}, {}, {}, [], [])
+    blocked = ApplicationService(target).plan_import(tmp_path)
+    assert blocked.missing_principals == ["group:Planners"] and blocked.unassigned_tasks
+    assert blocked.affected_tasks == ["work unit 1: loses group Planners"]
+    skipped = ApplicationService(target).plan_import(tmp_path, skip_missing_groups=True)
+    assert skipped.skipped_groups == ["group:Planners"] and "group:Planners" not in skipped.missing_principals
+    unit = skipped.definition["Workflows"][0]["phases"][0]["workUnits"][0]
+    assert unit["assignees"]["groups"] == [] and skipped.unassigned_tasks == ["work unit 1"]

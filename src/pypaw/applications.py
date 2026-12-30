@@ -112,6 +112,9 @@ class ApplicationPlan:
     missing_principals: List[str] = field(default_factory=list)  # groups not on this PAW: they block
     skipped_users: List[str] = field(default_factory=list)  # users not on this PAW: left out, reported
     unnamed_on_source: List[str] = field(default_factory=list)  # ids the source could not name (deleted?)
+    skipped_groups: List[str] = field(default_factory=list)  # left out (skip_missing_groups)
+    affected_tasks: List[str] = field(default_factory=list)  # "<task group>: loses group <name>"
+    unassigned_tasks: List[str] = field(default_factory=list)  # task groups left with nobody assigned
     group_suggestions: Dict[str, List[str]] = field(default_factory=dict)  # missing group -> close names here
     permissions: Optional[Dict[str, Any]] = None  # body for the application asset, this PAW's ids
     exists: Optional[str] = None  # id of an application already at that path on this PAW
@@ -158,15 +161,43 @@ def _rename(entry: Dict[str, Any], user: Any) -> None:
         entry[key] = f"{user.name} ({user.login_id})" if with_login else user.name
 
 
-def _drop_skipped(definition: Dict[str, Any]) -> None:
-    """Remove the users marked ``_skip`` from participants and assignees."""
-    containers = [(definition.get("planContent") or {}).get("participants") or {}]
+def _unit_name(definition: Dict[str, Any], location: str) -> str:
+    """The name of the work unit (task group) an assignee ``location`` belongs to."""
+    w, p, u = (int(n) for n in re.findall(r"\[(\d+)\]", location)[:3])
+    unit = definition["Workflows"][w]["phases"][p]["workUnits"][u]
+    return str(unit.get("name") or f"work unit {u + 1}")
+
+
+def _drop_skipped(definition: Dict[str, Any], users_only: bool = False) -> List[str]:
+    """Remove the users (and, unless ``users_only``, the groups) marked ``_skip`` from participants
+    and assignees. Returns the work units that would then have nobody assigned."""
+    kinds = ("users",) if users_only else ("users", "groups")
+    unassigned = []
+    participants = (definition.get("planContent") or {}).get("participants") or {}
+    for kind in kinds:
+        if isinstance(participants.get(kind), list):
+            participants[kind] = [e for e in participants[kind] if not e.get("_skip")]
     for workflow in definition.get("Workflows") or []:
         for phase in workflow.get("phases") or []:
-            containers += [u.get("assignees") or {} for u in phase.get("workUnits") or []]
-    for container in containers:
-        if isinstance(container.get("users"), list):
-            container["users"] = [e for e in container["users"] if not e.get("_skip")]
+            for u, unit in enumerate(phase.get("workUnits") or []):
+                assignees = unit.get("assignees") or {}
+                had = any(assignees.get(k) for k in ("users", "groups"))
+                for kind in kinds:
+                    if isinstance(assignees.get(kind), list):
+                        assignees[kind] = [e for e in assignees[kind] if not e.get("_skip")]
+                left = [e for k in ("users", "groups") for e in assignees.get(k) or [] if not e.get("_skip")]
+                if had and not left:
+                    unassigned.append(str(unit.get("name") or f"work unit {u + 1}"))
+    for container in [participants] + [
+        u.get("assignees") or {}
+        for w in definition.get("Workflows") or []
+        for p in w.get("phases") or []
+        for u in p.get("workUnits") or []
+    ]:
+        for kind in ("users", "groups"):
+            for e in container.get(kind) or []:
+                e.pop("_skip", None)
+    return unassigned
 
 
 class ApplicationService:
@@ -259,12 +290,18 @@ class ApplicationService:
         self,
         directory: "str | Path",
         rename_path: Optional[Callable[[str], str]] = None,
+        skip_missing_groups: bool = False,
     ) -> ApplicationPlan:
         """What importing ``directory`` (from :meth:`export`) would need on this PAW, without writing.
 
         ``rename_path`` maps a source asset path to its target path (default: the same path).
         Asset ids are replaced by the ids of the assets found at those paths; users and groups
         are found by name. Whatever is not found is listed, never guessed.
+
+        A missing group blocks the import, unless ``skip_missing_groups``: it is then left out of
+        the tasks' assignees, the participants and the permissions, and listed in ``skipped_groups``.
+        Either way ``affected_tasks`` names the tasks that would lose a group, and
+        ``unassigned_tasks`` those that would be left with nobody assigned.
         """
         from pypaw.package import _Locator  # local: package imports a lot
 
@@ -314,17 +351,14 @@ class ApplicationService:
             name = _entry_name(entry)
             if kind == "groups":
                 found = groups.get((name or "").lower())
-                if found is None:
+                content_id = principals.id("group", name or "") if ".participants." in location else None
+                if found is None or (".participants." in location and not content_id):
                     plan.missing_principals.append(f"group:{name}")
+                    entry["_skip"] = True
+                    if ".assignees." in location:
+                        plan.affected_tasks.append(f"{_unit_name(definition, location)}: loses group {name}")
                     continue
-                if ".participants." in location:  # participants carry the permissions id of groups
-                    content_id = principals.id("group", name or "")
-                    if content_id:
-                        entry["id"] = content_id
-                    else:
-                        plan.missing_principals.append(f"group:{name}")
-                else:
-                    entry["id"] = found.id
+                entry["id"] = content_id or found.id
                 continue
             user = find_user(location, entry)
             content_id = user and principals.user_id_for(user.id)
@@ -337,7 +371,8 @@ class ApplicationService:
             else:
                 entry["id"] = user.id
             _rename(entry, user)  # the account's name now, on this PAW (it may have been renamed)
-        _drop_skipped(definition)
+        plan.unassigned_tasks = _drop_skipped(copy.deepcopy(definition))  # as if every missing group were left out
+        _drop_skipped(definition, users_only=not skip_missing_groups)
 
         named = saved.get("permissions") or {}
         if "error" not in named:
@@ -354,8 +389,11 @@ class ApplicationService:
         existing = locate.find(plan.path) if plan.path else None
         plan.exists = existing.id if existing is not None else None
         plan.missing_principals = sorted(set(plan.missing_principals))
+        if skip_missing_groups:
+            plan.skipped_groups = [m for m in plan.missing_principals if m.startswith("group:")]
+            plan.missing_principals = [m for m in plan.missing_principals if not m.startswith("group:")]
         names = [g.name for g in groups.values() if g.name]
-        for who in plan.missing_principals:
+        for who in plan.missing_principals + plan.skipped_groups:
             if who.startswith("group:"):
                 close = similar_names(who.split(":", 1)[1], names)
                 if close:

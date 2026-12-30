@@ -25,6 +25,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("action", choices=("export", "plan"))
     parser.add_argument("what", help="export: the application id; plan: the exported directory")
+    parser.add_argument(
+        "--skip-missing-groups",
+        action="store_true",
+        help="plan: leave out groups missing on the target instead of stopping (tasks and rights lose them)",
+    )
     parser.add_argument("--out", type=Path, help="export: directory (default packages/apps/<name>)")
     envconfig.add_arguments(parser)
     args = parser.parse_args()
@@ -44,7 +49,7 @@ def main():
         print(f"  permissions: {len(perms.get('entries', []))} entries, {len(perms.get('unknown', []))} unnamed")
         return
 
-    plan = paw.applications.plan_import(args.what)
+    plan = paw.applications.plan_import(args.what, skip_missing_groups=args.skip_missing_groups)
     paw.logout()
     found = [r for r in plan.references if r["target_id"]]
     print(f"Plan for {plan.name!r} ({plan.path}) on {args.env or 'this PAW'}: nothing is written")
@@ -59,10 +64,25 @@ def main():
         for path in plan.missing_assets[:40]:
             print(f"    {path}")
     if plan.missing_principals:
-        print(f"\nMISSING groups ({len(plan.missing_principals)}): create them first (they block the import)")
+        print(
+            f"\nMISSING groups ({len(plan.missing_principals)}): create them first, or plan with --skip-missing-groups"
+        )
         for who in plan.missing_principals[:40]:
             close = plan.group_suggestions.get(who.split(":", 1)[1])
             print(f"    {who}" + (f"   (close names here, to check: {'; '.join(close)})" if close else ""))
+    if plan.skipped_groups:
+        print(f"\nGroups missing on this PAW, LEFT OUT (--skip-missing-groups) ({len(plan.skipped_groups)}):")
+        for who in plan.skipped_groups:
+            close = plan.group_suggestions.get(who.split(":", 1)[1])
+            print(f"    {who}" + (f"   (close names here, to check: {'; '.join(close)})" if close else ""))
+    if plan.affected_tasks:
+        print(f"\nTasks that lose a group ({len(plan.affected_tasks)}):")
+        for line in plan.affected_tasks[:40]:
+            print(f"    {line}")
+    if plan.unassigned_tasks:
+        print(f"\nWARNING: without the missing groups, {len(plan.unassigned_tasks)} task groups have NOBODY assigned:")
+        for name in plan.unassigned_tasks:
+            print(f"    {name}")
     if plan.skipped_users:
         print(f"\nUsers not found on this PAW, left out of the application ({len(plan.skipped_users)}):")
         for who in plan.skipped_users[:40]:
