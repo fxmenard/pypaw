@@ -119,6 +119,18 @@ class ApplicationPlan:
         return not self.missing_assets and not self.missing_principals
 
 
+def _rename(entry: Dict[str, Any], user: Any) -> None:
+    """Give ``entry`` the user's current name, in the form the entry used ("Name (LOGIN)" or "Name")."""
+    if not user.name:
+        return
+    for key in ("name", "loginId", "displayName"):
+        old = entry.get(key)
+        if not old:
+            continue
+        with_login = LOGIN_IN_NAME.search(str(old)) and user.login_id
+        entry[key] = f"{user.name} ({user.login_id})" if with_login else user.name
+
+
 def _drop_skipped(definition: Dict[str, Any]) -> None:
     """Remove the users marked ``_skip`` from participants and assignees."""
     containers = [(definition.get("planContent") or {}).get("participants") or {}]
@@ -297,6 +309,7 @@ class ApplicationService:
                 entry.update({"id": content_id, "wa-user-id": user.id})
             else:
                 entry["id"] = user.id
+            _rename(entry, user)  # the account's name now, on this PAW (it may have been renamed)
         _drop_skipped(definition)
 
         named = saved.get("permissions") or {}

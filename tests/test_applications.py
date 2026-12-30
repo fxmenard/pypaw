@@ -20,7 +20,7 @@ def definition():
             "logo": "iVBOR...",
             "participants": {
                 "users": [
-                    {"id": "u" * 24, "name": "Ann Smith (ANN1)", "wa-user-id": "SRCANN", "loginId": "Ann Smith (ANN1)"},
+                    {"id": "u" * 24, "name": "Ann Smyth (ANN1)", "wa-user-id": "SRCANN", "loginId": "Ann Smyth (ANN1)"},
                     {"id": "w" * 24, "name": "Gone (GONE1)", "wa-user-id": "SRCGONE", "loginId": "Gone (GONE1)"},
                 ]
             },
@@ -120,5 +120,6 @@ def test_export_then_plan_maps_ids_by_path_and_reports_what_is_missing(tmp_path)
     participants = plan.definition["planContent"]["participants"]["users"]
     assert [p["id"] for p in participants] == ["v" * 24]  # found by login; the missing user is left out
     assert plan.skipped_users == ["Gone (GONE1)"]
+    assert participants[0]["name"] == participants[0]["loginId"] == "Ann Smith (ANN1)"  # the target's name
     assert not plan.ok
     assert "Applications(" not in "".join(target.rest.calls)  # planning reads nothing from the plan service
