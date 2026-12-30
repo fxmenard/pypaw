@@ -47,6 +47,8 @@ documentation but has not been tried yet: reports are welcome.
 | Write permissions | tested | not possible (PAW refuses it, see [permissions](https://github.com/fxmenard/pypaw/blob/main/docs/permissions.md)) | not tested |
 | Export with temporary Full control for an administrator (`--grant-access`) | tested | not possible (needs a permission write) | not tested |
 | Import with temporary Full control for an administrator (`--grant-access`) | tested | not possible (needs a permission write) | not tested |
+| Import deleting what the package does not have (`--delete-missing`, with backup) | tested | not tested | not tested |
+| Recreate deleted assets from that backup (`--restore-deleted`) | not tested | not tested | not tested |
 | List databases | tested | not tested | not tested |
 | List users, rename a user | tested | not tested | not tested |
 | Groups and their members (all pages) | tested | not tested | not tested |

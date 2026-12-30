@@ -548,7 +548,7 @@ def apply_import(
                 failed.append(action)
                 continue
             try:
-                _backup_before_delete(paw, action, Path(backup_dir))
+                _backup_before_delete(paw, action, Path(backup_dir), access)
                 paw.content.delete(action.target_id)
             except (PAWRestException, OSError) as e:
                 action.note = f"not deleted: {getattr(e, 'message', str(e))[:200]}"
@@ -584,7 +584,7 @@ def apply_import(
                         raise ValueError("backup_dir is required to change permissions of existing assets")
                     saved = Path(backup_dir) / "permissions" / (re.sub(r"[^A-Za-z0-9_.-]", "_", target.id) + ".json")
                     saved.parent.mkdir(parents=True, exist_ok=True)
-                    current = paw.content.get_permissions(target.id)
+                    current = _permissions_before(paw, target.id, access)
                     saved.write_text(
                         json.dumps({"id": target.id, "path": action.path, "permissions": current}), "utf-8"
                     )
@@ -631,52 +631,83 @@ def verify_permissions(paw, actions: List[Action]) -> List[Action]:
     return wrong
 
 
-def _backup_before_delete(paw, action: Action, backup_dir: Path) -> None:
+def _permissions_before(paw, asset_id: str, access: Any) -> Dict[str, Any]:
+    """Permissions as they were before any temporary access (see TemporaryAccess.permissions_before)."""
+    return access.permissions_before(asset_id) if access is not None else paw.content.get_permissions(asset_id)
+
+
+def _backup_before_delete(paw, action: Action, backup_dir: Path, access: Any = None) -> None:
     """Save what is needed to recreate an asset; raises (and nothing is deleted) if it cannot."""
     record: Dict[str, Any] = {"path": action.path, "type": action.type, "id": action.target_id}
     if action.type.lower() != "folder":
         asset = paw.content.get(action.target_id)
         record["custom_properties"] = asset.raw.get("custom_properties")
         record["content"] = clean_content(paw.content.get_content(action.target_id))
-    record["permissions"] = paw.content.get_permissions(action.target_id)
+    record["permissions"] = _permissions_before(paw, action.target_id, access)
     folder = backup_dir / "deleted"
     folder.mkdir(parents=True, exist_ok=True)
     name = re.sub(r"[^A-Za-z0-9_.-]", "_", action.target_id) + ".json"
     (folder / name).write_text(json.dumps(record, indent=1, ensure_ascii=False), encoding="utf-8")
 
 
-def restore_deleted(paw, backup_dir: "str | Path") -> List[str]:
-    """Recreate the folders and assets an import deleted, with their permissions.
+def deleted_records(backup_dir: "str | Path") -> List[Dict[str, Any]]:
+    """What an import deleted and saved under ``backup_dir``, parents first."""
+    files = (Path(backup_dir) / "deleted").glob("*.json")
+    records = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+    return sorted(records, key=lambda r: (r["path"].count("/"), r["path"]))
+
+
+def restore_deleted(paw, backup_dir: "str | Path", access: Any = None, dry_run: bool = False) -> List[Dict[str, Any]]:
+    """Recreate the folders and assets an import deleted, with their own permissions.
 
     PAW gives them new ids: favourites, links and anything that pointed at the old ids
-    do not follow. Returns the paths that failed.
+    do not follow. Returns one entry per saved record: ``{"path", "type", "status", "note",
+    "id"}`` with status ``recreated``, ``exists`` (left alone), ``would recreate`` (dry run)
+    or ``failed``. ``access`` (a :class:`pypaw.access.TemporaryAccess`) opens the parent
+    folders first when the logged-in user cannot write there.
     """
-    records = [json.loads(f.read_text(encoding="utf-8")) for f in (Path(backup_dir) / "deleted").glob("*.json")]
-    failed = []
+    report = []
     locate = _Locator(paw)
-    for record in sorted(records, key=lambda r: r["path"].count("/")):  # parents first
-        parent, _, name = record["path"].rpartition("/")
+    for record in deleted_records(backup_dir):
+        path = record["path"]
+        parent, _, name = path.rpartition("/")
+        entry = {"path": path, "type": record["type"], "status": "", "note": "", "id": None}
+        report.append(entry)
         try:
-            if locate.find(record["path"]) is not None:
-                continue  # already there
+            if access is not None and not dry_run:
+                access.ensure_path(parent)
+            if locate.find(path) is not None:
+                entry["status"] = "exists"
+                continue
+            if dry_run:
+                saved = record.get("permissions") or {}
+                own = [e for e in saved.get("permissions", []) if e.get("permissions")]
+                inherit = "inherits" if saved.get("inherit", True) else "inheritance cut"
+                entry["status"], entry["note"] = "would recreate", f"{inherit}, {len(own)} own entries"
+                continue
             if record["type"].lower() == "folder":
-                created = paw.content.create_folder(name, parent, parent_id=locate.parent_id(record["path"]))
+                created = paw.content.create_folder(name, parent, parent_id=locate.parent_id(path))
             else:
                 extra = {"custom_properties": record["custom_properties"]} if record.get("custom_properties") else {}
                 created = paw.content.create(
-                    name, record["type"], parent, record["content"], parent_id=locate.parent_id(record["path"]), **extra
+                    name, record["type"], parent, record["content"], parent_id=locate.parent_id(path), **extra
                 )
-            locate.added(record["path"], created)
+            locate.added(path, created)
+            entry["id"] = getattr(created, "id", None)
             permissions = record.get("permissions") or {}
             body = {
                 "permissions": [e for e in permissions.get("permissions", []) if e.get("permissions")],
                 "inherit": bool(permissions.get("inherit", True)),
             }
-            if created is not None and created.id and (body["permissions"] or not body["inherit"]):
-                paw.content.set_permissions(created.id, body)
-        except PAWRestException:
-            failed.append(record["path"])
-    return failed
+            if entry["id"] and (body["permissions"] or not body["inherit"]):
+                paw.content.set_permissions(entry["id"], body)  # read back by set_permissions
+                entry["note"] = f"own permissions put back ({len(body['permissions'])} entries)"
+            else:
+                entry["note"] = "inherits from its folder, as before"
+            entry["status"] = "recreated"
+        except PAWRestException as e:
+            entry["status"], entry["note"] = "failed", f"HTTP {e.status_code}: {e.message[:200]}"
+    return report
 
 
 def restore_permissions(paw, backup_dir: "str | Path") -> List[str]:

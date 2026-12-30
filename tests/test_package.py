@@ -397,7 +397,12 @@ def test_delete_missing_backs_up_deletes_last_and_restores(tmp_path):
     assert apply_import(target, tmp_path / "pkg", actions, backup_dir=tmp_path / "bk") == []
     assert [c[0] for c in target.content.calls][-3:] == ["delete"] * 3
     assert "shared/Sales/Old" not in target.content.items
-    assert restore_deleted(target, tmp_path / "bk") == []
+    preview = restore_deleted(target, tmp_path / "bk", dry_run=True)
+    assert {e["status"] for e in preview} == {"would recreate"} and "shared/Sales/Old" not in target.content.items
+    report = restore_deleted(target, tmp_path / "bk")
+    assert [e["path"] for e in report][0] == "shared/Sales/Gone"  # parents first
+    assert {e["status"] for e in report} == {"recreated"}
+    assert {e["status"] for e in restore_deleted(target, tmp_path / "bk")} == {"exists"}  # twice is harmless
     assert target.content.items["shared/Sales/Gone/Inside"]["content"] == {"y": 2}
 
 

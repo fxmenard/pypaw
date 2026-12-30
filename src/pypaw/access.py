@@ -20,6 +20,7 @@ pypaw never raises an account's rights on its own.
 
 from __future__ import annotations
 
+import copy
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -67,6 +68,7 @@ class Grant:
     path: str
     original: Dict[str, Any]  # what to write back
     granted_at: str = ""
+    before: Dict[str, Any] = field(default_factory=dict)  # as found, never changed by set_final
 
 
 @dataclass
@@ -130,6 +132,7 @@ class TemporaryAccess:
             return False
         current = self.paw.content.get_permissions(asset_id)
         grant = Grant(asset_id, path, _body(current), datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        grant.before = copy.deepcopy(grant.original)
         if self.dry_run:
             self.grants.append(grant)
             self.log(f"  would grant you Full control on {path or asset_id}")
@@ -146,6 +149,14 @@ class TemporaryAccess:
         self.paw.content.set_permissions(asset_id, {"inherit": False, "permissions": entries})
         self.log(f"  granted you Full control on {path or asset_id} (saved in {self.backup_file})")
         return True
+
+    def permissions_before(self, asset_id: str) -> Dict[str, Any]:
+        """The permissions of ``asset_id`` as they were before this access granted anything: what a
+        backup must keep, so that undoing never brings the temporary grant back."""
+        for grant in self.grants:
+            if grant.asset_id == asset_id:
+                return copy.deepcopy(grant.before or grant.original)
+        return self.paw.content.get_permissions(asset_id)
 
     def set_final(self, asset_id: str, permissions: Dict[str, Any]) -> None:
         """Make ``permissions`` the state written back on exit instead of the saved one (an

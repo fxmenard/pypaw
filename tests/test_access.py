@@ -119,3 +119,15 @@ def test_ensure_path_grants_each_level_that_needs_it(tmp_path, monkeypatch):
         content.effective["b"] = content.docs["a"]
         assert granted[0] == "shared/A" and "shared/A/B/C" in granted
     assert content.docs["a"] == closed and content.docs["c"] == closed
+
+
+def test_permissions_before_ignores_the_temporary_grant(tmp_path):
+    closed = {"inherit": False, "permissions": [{"group": GROUP, "permissions": ["list"]}]}
+    content = Content({"f": json.loads(json.dumps(closed))}, {"f": closed})
+    with TemporaryAccess(Paw(content), principals(), tmp_path / "b.json") as access:
+        access.ensure("f", "shared/F")
+        assert any(e.get("user") == ME for e in content.docs["f"]["permissions"])
+        before = access.permissions_before("f")
+        access.set_final("f", {"inherit": True, "permissions": []})
+        assert access.permissions_before("f") == before
+    assert before == closed

@@ -99,6 +99,22 @@ class ImportPlan:
 
 
 @dataclass
+class RestoreResult:
+    """What :meth:`PackageService.restore_deleted` did, one entry per saved folder or asset."""
+
+    entries: List[Dict[str, Any]]
+    access_file: Optional[Path] = None  # temporary access not all put back
+
+    @property
+    def failed(self) -> List[Dict[str, Any]]:
+        return [e for e in self.entries if e["status"] == "failed"]
+
+    @property
+    def ok(self) -> bool:
+        return not self.failed and self.access_file is None
+
+
+@dataclass
 class ImportResult:
     written: int
     failed: List[Action]
@@ -270,9 +286,25 @@ class PackageService:
         """Put back the permissions an import changed on existing assets. Returns the paths that failed."""
         return restore_permissions(self._paw, backup_dir)
 
-    def restore_deleted(self, backup_dir: "str | Path") -> List[str]:
-        """Recreate what an import deleted (with new ids: links and favourites do not follow)."""
-        return restore_deleted(self._paw, backup_dir)
+    def restore_deleted(
+        self,
+        backup_dir: "str | Path",
+        *,
+        dry_run: bool = False,
+        grant_access: bool = False,
+        access_file: "str | Path | None" = None,
+        log: Callable[[str], None] = _quiet,
+    ) -> "RestoreResult":
+        """Recreate what an import deleted, with its own permissions (new ids: links and
+        favourites do not follow). ``dry_run`` only reports. ``grant_access``: a PAW
+        administrator takes Full control of the parent folders for the time of the restore."""
+        if dry_run or not grant_access:
+            return RestoreResult(restore_deleted(self._paw, backup_dir, dry_run=dry_run))
+        self._session_only("grant_access")
+        access_file = Path(access_file or Path("dumps") / f"access_backup_{self._stamp()}.json")
+        with TemporaryAccess(self._paw, Principals.load(self._paw), access_file, log=log) as access:
+            report = restore_deleted(self._paw, backup_dir, access=access)
+        return RestoreResult(report, access_file if access_file.exists() else None)
 
     def restore_access(self, access_file: "str | Path", log: Callable[[str], None] = _quiet) -> List[str]:
         """Put back permissions saved by an interrupted temporary access. Returns the paths that failed."""

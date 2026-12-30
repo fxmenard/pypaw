@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
   0600 under a temporary name, then moved into place), instead of being restricted
   just after it was written. The README explains how to keep it private on Windows.
 
+### Fixed
+- Backups taken during `--grant-access` (permissions before a change, deleted assets) now
+  hold the permissions as they were before the temporary grant, so undoing never brings
+  the administrator's Full control back.
+
 ### Added
 - `paw.packages` (`pypaw.packages.PackageService`): package export and import as a
   library API. `plan()` returns an `ImportPlan` to inspect (counts, permission changes,
@@ -23,6 +28,10 @@ All notable changes to this project are documented here. The format follows
   `max_deletes` and permission writes without a session login. `restore_permissions`,
   `restore_deleted` and `restore_access` undo. The example scripts are now thin wrappers
   over it, with the same options.
+- `--restore-deleted` is a dry run unless `--apply` (then asks for confirmation), works with
+  `--grant-access` for folders closed to the administrator, and reports each item
+  (`PackageService.restore_deleted` returns a `RestoreResult`). The command printed after
+  an import now carries `--grant-access` and `--apply` when needed.
 - `InstanceNaming.renamer(env)` and `usersync.tm1_services(paw)`.
 - `package_import.py --delete-missing` (library: `plan_import(delete_missing=True)`):
   folders and assets under the target that the package does not have are deleted.

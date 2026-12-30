@@ -112,8 +112,30 @@ def main():
             failed = paw.packages.restore_permissions(args.restore_permissions)
             print(f"Permissions restored from {args.restore_permissions}; {len(failed)} failed")
         elif args.restore_deleted:
-            failed = paw.packages.restore_deleted(args.restore_deleted)
-            print(f"Recreated from {args.restore_deleted} (with new ids); {len(failed)} failed")
+            if args.apply:
+                preview = paw.packages.restore_deleted(args.restore_deleted, dry_run=True)
+                todo = [e for e in preview.entries if e["status"] == "would recreate"]
+                for e in todo:
+                    print(f"  would recreate {e['type']:10} {e['path']}  ({e['note']})")
+                if todo and input(f"Recreate {len(todo)} on {args.env}? Type yes to continue: ").strip() != "yes":
+                    print("Cancelled, nothing was written.")
+                    paw.logout()
+                    return
+            result = paw.packages.restore_deleted(
+                args.restore_deleted, dry_run=not args.apply, grant_access=args.grant_access, log=print
+            )
+            for e in result.entries:
+                print(f"  {e['status']:15} {e['type']:10} {e['path']}" + (f"  ({e['note']})" if e["note"] else ""))
+            if not args.apply:
+                print("\nDry run: nothing was written. Add --apply to recreate them (with new ids).")
+            if result.access_file:
+                print(f"ERROR: permissions not put back: --env {args.env} --restore-access {result.access_file}")
+            failed = [e["path"] for e in result.failed]
+            if failed or result.access_file:
+                paw.logout()
+                raise SystemExit(1)
+            paw.logout()
+            return
         else:
             failed = paw.packages.restore_access(args.restore_access, log=print)
             print(f"{len(failed)} failed" + ("" if failed else "; all permissions put back"))
@@ -240,7 +262,10 @@ def main():
     if backup.exists():
         print(f"Previous versions saved in {backup}")
         if (backup / "deleted").exists():
-            print(f"Recreate what was deleted (new ids) with: --env {args.env} --restore-deleted {backup}")
+            grant = " --grant-access" if args.grant_access else ""
+            print(
+                f"Recreate what was deleted (new ids) with: --env {args.env}{grant} --restore-deleted {backup} --apply"
+            )
         if (backup / "permissions").exists():
             print(f"Undo permission changes with: --env {args.env} --restore-permissions {backup}")
     if result.access_file:
