@@ -52,9 +52,8 @@ URI must be exactly `http://localhost:8765/callback`.
 
 ## environments.json
 
-The cleanup and package scripts (`cleanup_instances.py`, `package_export.py`,
-`package_import.py`) take `--env NAME` and read `environments.json` at the repository
-root: the PAW host and the instance-name suffix of each environment, and optionally
+Every example script takes `--env NAME` (and `--config FILE`) and reads
+`environments.json` at the repository root: the PAW host and the instance-name suffix of each environment, and optionally
 `oauth_client_id` (each PAW has its own OAuth client; it sets `PAW_CLIENT_ID`). Copy
 `examples/environments.example.json` and edit it. The file is git-ignored.
 

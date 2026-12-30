@@ -30,3 +30,20 @@ def use(config: dict, env: str) -> None:
     os.environ["PAW_HOST"] = envs[env]["paw_host"]
     if envs[env].get("oauth_client_id"):
         os.environ["PAW_CLIENT_ID"] = envs[env]["oauth_client_id"]
+
+
+def add_arguments(parser) -> None:
+    """``--env`` / ``--config`` for scripts that only connect (``connect()`` reads them)."""
+    parser.add_argument("--env", help="environment, as named in environments.json (sets PAW_HOST)")
+    parser.add_argument("--config", default="environments.json")
+
+
+def from_command_line(argv) -> None:
+    """Apply ``--env NAME`` (and ``--config FILE``) found in ``argv``, for any example script."""
+    import argparse
+
+    parser = argparse.ArgumentParser(add_help=False)
+    add_arguments(parser)
+    known, _ = parser.parse_known_args(argv)
+    if known.env:
+        use(load(known.config), known.env)

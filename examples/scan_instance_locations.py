@@ -25,6 +25,7 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
+import envconfig
 from connect import connect
 from list_assets import walk
 
@@ -52,6 +53,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("folder", nargs="?", default="shared")
     parser.add_argument("--limit", type=int, help="stop after this many assets (for a trial run)")
+    envconfig.add_arguments(parser)
     args = parser.parse_args()
 
     paw = connect()

@@ -19,6 +19,7 @@ import sys
 import time
 from pathlib import Path
 
+import envconfig
 from connect import connect
 
 from pypaw import PAWRestException
@@ -103,6 +104,7 @@ def main():
     parser.add_argument("--apply", action="store_true", help="write the fixes (default: dry run)")
     parser.add_argument("--only", nargs="+", metavar="LOGIN", help="limit to these logins")
     parser.add_argument("--restore", metavar="BACKUP", help="restore values saved by an earlier --apply")
+    envconfig.add_arguments(parser)
     args = parser.parse_args()
 
     paw = connect()

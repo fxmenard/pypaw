@@ -61,6 +61,9 @@ def forget_password() -> None:
 
 
 def connect() -> PAWService:
+    import envconfig
+
+    envconfig.from_command_line(sys.argv[1:])  # --env NAME works with every example script
     host = os.environ.get("PAW_HOST")
     if not host:
         sys.exit("Set PAW_HOST first, or pass --env with a paw_host in environments.json.")

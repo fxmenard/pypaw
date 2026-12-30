@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
   just after it was written. The README explains how to keep it private on Windows.
 
 ### Fixed
+- Every example script now honours `--env NAME`; some (`find_applications.py`,
+  `inspect_asset.py`, ...) ignored it and asked for `PAW_HOST`.
 - Backups taken during `--grant-access` (permissions before a change, deleted assets) now
   hold the permissions as they were before the temporary grant, so undoing never brings
   the administrator's Full control back.

@@ -14,6 +14,7 @@ import csv
 from collections import Counter, defaultdict
 from pathlib import Path
 
+import envconfig
 from connect import connect
 
 from pypaw import PAWRestException
@@ -60,6 +61,7 @@ def main():
     parser.add_argument("folder", nargs="?", default="shared")
     parser.add_argument("--type", help="only show this asset type in the per-type lists")
     parser.add_argument("--show", type=int, default=5, help="assets shown per type (default 5)")
+    envconfig.add_arguments(parser)
     args = parser.parse_args()
 
     paw = connect()
