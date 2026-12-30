@@ -633,8 +633,19 @@ class ApplicationService:
             raise ApplicationImportError(str(e), steps) from e
         return steps
 
+    def find_id(self, name: str) -> str:
+        """The id of the one application named ``name`` (case ignored); an error if none or several."""
+        found = [e for e in self.get_all() if str(e.get("name", "")).lower() == name.lower() and e.get("id")]
+        if len(found) != 1:
+            raise PAWRestException(f"{len(found)} applications named {name!r} on this PAW: name exactly one", 404)
+        return found[0]["id"]
+
     def plan_update(
-        self, plan: ApplicationPlan, app_id: Optional[str] = None, delete_extra_sections: bool = False
+        self,
+        plan: ApplicationPlan,
+        app_id: Optional[str] = None,
+        delete_extra_sections: bool = False,
+        name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """What updating the existing application ``app_id`` (default: the one at the plan's path)
         from ``plan`` would send, without sending anything. Reads the target application.
@@ -647,14 +658,15 @@ class ApplicationService:
         a section's assignees, adding a section to a phase that has some, removing a section,
         and removing permissions (the page's permission PATCH only adds).
         """
-        app_id = app_id or plan.exists
+        app_id = app_id or (self.find_id(name) if name else plan.exists)
         if not app_id:
             raise PAWRestException("no application to update: none at the plan's path", 404)
         current = self.get(app_id)
         app_ops: List[Dict[str, Any]] = []
-        for key in ("name", "description"):
-            if plan.definition.get(key) != current.get(key):
-                app_ops.append({"op": "add", "path": f"/{key}", "value": plan.definition.get(key)})
+        wanted = {"name": name or plan.definition.get("name"), "description": plan.definition.get("description")}
+        for key, value in wanted.items():
+            if value != current.get(key):
+                app_ops.append({"op": "add", "path": f"/{key}", "value": value})
         source_content = plan.definition.get("planContent") or {}
         target_content = current.get("planContent") or {}
         untested = []
@@ -725,6 +737,19 @@ class ApplicationService:
             "untested": sorted(set(untested)),
             "current": current,
         }
+
+    def plan_restore(self, backup_file: "str | Path") -> Dict[str, Any]:
+        """Undo an :meth:`update`: the update that brings the application back to the state saved
+        in ``backup_file`` (sections the update added are removed). Nothing is sent; give the
+        result to :meth:`update`, which saves the current state first, so a restore can be undone
+        too. Permissions added by the update are not taken away (the page's PATCH only adds)."""
+        saved = json.loads(Path(backup_file).read_text(encoding="utf-8"))
+        definition = saved["application"]
+        app_id = definition.get("id")
+        plan = ApplicationPlan(definition.get("name") or "", definition.get("path") or "", definition, exists=app_id)
+        restore = self.plan_update(plan, app_id=app_id, delete_extra_sections=True)
+        restore["permissions"] = {"inherit": False, "add_permissions": []}
+        return restore
 
     def update(self, update: Dict[str, Any], backup_dir: "str | Path", notify: bool = False) -> Dict[str, Any]:
         """Send what :meth:`plan_update` prepared, after saving the whole target application and its

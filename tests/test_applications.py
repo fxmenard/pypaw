@@ -1,3 +1,4 @@
+import copy
 import json
 import types
 
@@ -318,3 +319,28 @@ def test_folder_mapper_moves_only_paths_under_the_source_folder():
     assert rename("/shared/Sales/Home") == "/shared/Test/Sales/Home"
     assert rename("/shared/sales/Old/Report") == "/shared/Archive/Report"  # longest match, any case
     assert rename("/shared/Salesforce/X") == "/shared/Salesforce/X"  # a prefix of a name is not a folder
+
+
+def test_update_keeps_the_target_name_and_restore_removes_added_sections(tmp_path):
+    from pypaw.applications import ApplicationPlan
+
+    current = definition()
+    current.update({"name": "Test copy", "id": "copy1"})
+    current["Workflows"][0].update({"id": "wf"})
+    current["Workflows"][0]["phases"][0].update({"id": "ph"})
+    current["Workflows"][0]["phases"][0]["workUnits"][0].update({"id": "u1", "name": "Section"})
+    target = paw(
+        {}, {}, {"AppsAndPlans": {"value": [{"id": "copy1", "name": "Test copy"}]}, "Applications(": current}, [], []
+    )
+    apps = ApplicationService(target)
+    source = definition()
+    source["Workflows"][0]["phases"][0]["workUnits"][0]["name"] = "Section"
+    upd = apps.plan_update(ApplicationPlan("Planning", "/shared/Planning", source), name="Test copy")
+    assert upd["app_id"] == "copy1" and not any(op["path"] == "/name" for op in upd["application_ops"])
+
+    saved = copy.deepcopy(current)
+    (tmp_path / "b.json").write_text(json.dumps({"application": saved, "permissions": {}}), "utf-8")
+    current["Workflows"][0]["phases"][0]["workUnits"].append({"id": "u2", "name": "Added by update", "tasks": []})
+    back = apps.plan_restore(tmp_path / "b.json")
+    assert {"op": "remove", "path": "/phases/ph/workUnits/u2"} in back["workflow_ops"]
+    assert back["permissions"]["add_permissions"] == []

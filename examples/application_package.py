@@ -8,7 +8,8 @@ Usage (session login, PAW_USER):
         # --map-folder: the assets of folder A were delivered under shared/Test/A
     python examples/application_package.py create packages/apps/<name> --env DEV --name "Test copy" [--apply]
         # the application (closed), its permissions, its sections, their tasks; nobody notified
-    python examples/application_package.py update packages/apps/<name> --env DEV [--delete-extra-sections] [--apply]
+    python examples/application_package.py update packages/apps/<name> --env DEV --name "Test copy" [--apply]
+    python examples/application_package.py restore dumps/app_backup_<time>/application_<id>.json --env DEV [--apply]
 
 ``export`` saves the application, its permissions by name and the path of every asset its
 tasks open. ``plan`` finds those assets by path on the target PAW, and the users and groups
@@ -28,14 +29,16 @@ from pypaw.applications import folder_mapper, safe_name
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=("export", "plan", "create", "update"))
+    parser.add_argument("action", choices=("export", "plan", "create", "update", "restore"))
     parser.add_argument("what", help="export: the application id; plan: the exported directory")
     parser.add_argument(
         "--skip-missing-groups",
         action="store_true",
         help="plan: leave out groups missing on the target instead of stopping (tasks and rights lose them)",
     )
-    parser.add_argument("--name", help="create: name of the new application (default: the source's)")
+    parser.add_argument(
+        "--name", help="create: name of the new application (default: the source's); update: the application to change"
+    )
     parser.add_argument(
         "--map-folder",
         action="append",
@@ -55,6 +58,10 @@ def main():
     args = parser.parse_args()
     paw = connect()
 
+    if args.action == "restore":
+        restore(paw, Path(args.what), args)
+        paw.logout()
+        return
     if args.action == "export":
         definition = paw.applications.get(args.what)
         out = args.out or Path("packages") / "apps" / safe_name(definition.get("name"))
@@ -205,9 +212,11 @@ def update(paw, plan, args):
     """Align the existing application with the package; dry run unless --apply."""
     from datetime import datetime
 
-    upd = paw.applications.plan_update(plan, delete_extra_sections=args.delete_extra_sections)
+    if not args.name:
+        raise SystemExit("update needs --name: the exact name of the application to change on this PAW.")
+    upd = paw.applications.plan_update(plan, delete_extra_sections=args.delete_extra_sections, name=args.name)
     report = upd["sections"]
-    print(f"Would update application {plan.name!r} (id {upd['app_id']}) on {args.env or 'this PAW'}, nobody notified:")
+    print(f"Would update application {args.name!r} (id {upd['app_id']}) on {args.env or 'this PAW'}, nobody notified:")
     print(f"  application fields changed: {', '.join(op['path'] for op in upd['application_ops']) or 'none'}")
     print(
         f"  sections aligned: {len(report['aligned'])}, added: {len(report['added'])}, "
@@ -233,13 +242,43 @@ def update(paw, plan, args):
     if not args.apply:
         print("\nDry run: nothing was sent. Add --apply to update it (a full backup is saved first).")
         return
-    answer = input(f"\nUpdate {plan.name!r} on {args.env}? Type yes to continue: ")
+    answer = input(f"\nUpdate {args.name!r} on {args.env}? Type yes to continue: ")
     if answer.strip().lower() != "yes":
         print("Cancelled, nothing was sent.")
         return
     backup = Path("dumps") / f"app_backup_{datetime.now():%Y%m%d_%H%M%S}"
     result = paw.applications.update(upd, backup)
     print(f"Updated (job status {result.get('status') or 'unknown'}); previous version saved in {backup}")
+    print(f"Undo with: restore {next(backup.glob('application_*.json'))} --env {args.env} [--apply]")
+
+
+def restore(paw, backup_file, args):
+    """Bring an application back to the state an update saved; dry run unless --apply."""
+    from datetime import datetime
+
+    upd = paw.applications.plan_restore(backup_file)
+    report = upd["sections"]
+    print(f"Would restore application {upd['current'].get('name')!r} (id {upd['app_id']}) from {backup_file}:")
+    print(f"  application fields: {', '.join(op['path'] for op in upd['application_ops']) or 'none'}")
+    print(
+        f"  sections put back: {len(report['aligned'])}, re-added: {len(report['added'])}, "
+        f"removed (not in the backup): {len(report['removed'])}"
+    )
+    for title in ("added", "removed"):
+        for name in report[title]:
+            print(f"    {title:8} {name}")
+    print("  permissions added by the update are NOT taken away")
+    if upd["untested"]:
+        print("Not proven by the page's requests: " + "; ".join(upd["untested"]))
+    if not args.apply:
+        print("\nDry run: nothing was sent. Add --apply to restore it (the current state is saved first).")
+        return
+    if input("\nRestore it? Type yes to continue: ").strip().lower() != "yes":
+        print("Cancelled, nothing was sent.")
+        return
+    backup = Path("dumps") / f"app_backup_{datetime.now():%Y%m%d_%H%M%S}"
+    paw.applications.update(upd, backup)
+    print(f"Restored; the state before the restore is saved in {backup}")
 
 
 if __name__ == "__main__":
