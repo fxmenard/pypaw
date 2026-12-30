@@ -167,6 +167,10 @@ with TemporaryAccess(paw, Principals.load(paw), "backups/access.json") as access
 The scripts in [examples/](examples/) (`package_export.py`, `package_import.py`) wrap these
 calls with a command line, a dry run and confirmations.
 
+Websheets: pypaw rewrites the asset's reference to its TM1 instance, not the Excel workbook
+behind it, which lives in the instance and is authored in Planning Analytics for Excel.
+Workbooks whose formulas do not name an instance move between environments unchanged.
+
 ## Design
 
 ```

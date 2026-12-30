@@ -19,6 +19,12 @@ reported as unresolved (--allow-missing applies them anyway). With --apply, each
 asset's current content is saved to dumps/repair_backup_<time>/ first, and
 ``--restore dumps/repair_backup_<time>`` puts those versions back.
 
+Websheets: pypaw changes only the asset's reference to its instance (``tm1websheetServer``
+and the ``Servers('...')`` part of its path). The Excel workbook itself lives in the TM1
+instance and is authored in Planning Analytics for Excel; formulas that name an instance
+(``DBRW("SALESDEV:cube", ...)``) are out of pypaw's reach. Build websheets that do not name
+their instance, so that they work unchanged in every environment.
+
 Outputs (dumps/ is ignored by git):
   * dumps/cleanup_plan_<ENV>.csv: asset, type, JSON location, old and new instance,
     whether the new instance exists on that PAW, old and new full value;
