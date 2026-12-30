@@ -18,7 +18,12 @@ def definition():
         "path": "/shared/Planning",
         "planContent": {
             "logo": "iVBOR...",
-            "participants": {"users": [{"id": "u" * 24, "name": "Ann", "wa-user-id": "SRCANN", "loginId": "Ann"}]},
+            "participants": {
+                "users": [
+                    {"id": "u" * 24, "name": "Ann Smith (ANN1)", "wa-user-id": "SRCANN", "loginId": "Ann Smith (ANN1)"},
+                    {"id": "w" * 24, "name": "Gone (GONE1)", "wa-user-id": "SRCGONE", "loginId": "Gone (GONE1)"},
+                ]
+            },
         },
         "Workflows": [
             {
@@ -90,7 +95,7 @@ def test_export_then_plan_maps_ids_by_path_and_reports_what_is_missing(tmp_path)
         {BOOK_SRC: Asset(id=BOOK_SRC, name="Home", type="dashboard", path="/shared/Sales/Home")},
         {},
         {"Applications(": definition(), "/permissions/application/": {"inherit": True, "permissions": []}},
-        [User(id="SRCANN", login_id="Ann")],
+        [User(id="SRCANN", login_id="ANN1")],
         [Group(id="SRCGROUP0001", name="Planners")],
     )
     saved = ApplicationService(source).export(APP, tmp_path)
@@ -103,7 +108,7 @@ def test_export_then_plan_maps_ids_by_path_and_reports_what_is_missing(tmp_path)
         {},
         {"shared": [sales], "f" * 24: [target_book]},
         {},
-        [User(id="TGTANN", login_id="Ann")],
+        [User(id="TGTANN", login_id="ANN1", name="Ann Smith")],
         [],  # "Planners" does not exist on the target
     )
     target.rest.answers = {}
@@ -112,6 +117,8 @@ def test_export_then_plan_maps_ids_by_path_and_reports_what_is_missing(tmp_path)
     assert task["assetId"] == target_book.id
     assert plan.missing_assets == ["/x"]
     assert plan.missing_principals == ["group:Planners"]
-    assert plan.definition["planContent"]["participants"]["users"][0]["id"] == "v" * 24
+    participants = plan.definition["planContent"]["participants"]["users"]
+    assert [p["id"] for p in participants] == ["v" * 24]  # found by login; the missing user is left out
+    assert plan.skipped_users == ["Gone (GONE1)"]
     assert not plan.ok
     assert "Applications(" not in "".join(target.rest.calls)  # planning reads nothing from the plan service

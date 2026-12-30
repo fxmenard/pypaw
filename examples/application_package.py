@@ -58,8 +58,19 @@ def main():
         for path in plan.missing_assets[:40]:
             print(f"    {path}")
     if plan.missing_principals:
-        print(f"\nMISSING users and groups ({len(plan.missing_principals)}):")
+        print(f"\nMISSING groups ({len(plan.missing_principals)}): create them first (they block the import)")
         for who in plan.missing_principals[:40]:
+            print(f"    {who}")
+    if plan.skipped_users:
+        print(f"\nUsers not found on this PAW, left out of the application ({len(plan.skipped_users)}):")
+        for who in plan.skipped_users[:40]:
+            print(f"    {who}")
+    if plan.unnamed_on_source:
+        print(
+            f"\n{len(plan.unnamed_on_source)} ids in the permissions have no name on the source PAW either "
+            "(deleted accounts?); left out:"
+        )
+        for who in plan.unnamed_on_source[:20]:
             print(f"    {who}")
     out = Path(args.what) / "plan_definition.json"
     out.write_text(json.dumps(plan.definition, indent=1, ensure_ascii=False), encoding="utf-8")

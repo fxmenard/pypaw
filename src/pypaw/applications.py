@@ -78,6 +78,15 @@ def _entry_name(entry: Dict[str, Any]) -> Optional[str]:
     return entry.get("displayName") or entry.get("name") or entry.get("loginId")
 
 
+LOGIN_IN_NAME = re.compile(r"\(([^()]+)\)\s*$")  # "Full Name (LOGIN)", as participants show users
+
+
+def _people(definition: Dict[str, Any]):
+    """Every user and group the application names: participants, then assignees."""
+    yield from _participants(definition)
+    yield from _assignees(definition)
+
+
 @dataclass
 class Reference:
     """A task's asset, as exported: where it sits in the definition and the asset's path."""
@@ -98,13 +107,27 @@ class ApplicationPlan:
     definition: Dict[str, Any]  # with this PAW's ids in place of the source's
     references: List[Dict[str, Any]] = field(default_factory=list)  # path, source id, target id
     missing_assets: List[str] = field(default_factory=list)
-    missing_principals: List[str] = field(default_factory=list)  # "user:name" / "group:name"
+    missing_principals: List[str] = field(default_factory=list)  # groups not on this PAW: they block
+    skipped_users: List[str] = field(default_factory=list)  # users not on this PAW: left out, reported
+    unnamed_on_source: List[str] = field(default_factory=list)  # ids the source could not name (deleted?)
     permissions: Optional[Dict[str, Any]] = None  # body for the application asset, this PAW's ids
     exists: Optional[str] = None  # id of an application already at that path on this PAW
 
     @property
     def ok(self) -> bool:
+        """Missing assets and groups block an import; missing users are left out and reported."""
         return not self.missing_assets and not self.missing_principals
+
+
+def _drop_skipped(definition: Dict[str, Any]) -> None:
+    """Remove the users marked ``_skip`` from participants and assignees."""
+    containers = [(definition.get("planContent") or {}).get("participants") or {}]
+    for workflow in definition.get("Workflows") or []:
+        for phase in workflow.get("phases") or []:
+            containers += [u.get("assignees") or {} for u in phase.get("workUnits") or []]
+    for container in containers:
+        if isinstance(container.get("users"), list):
+            container["users"] = [e for e in container["users"] if not e.get("_skip")]
 
 
 class ApplicationService:
@@ -168,6 +191,15 @@ class ApplicationService:
         except PAWRestException as e:
             permissions = {"error": f"HTTP {e.status_code}"}
         refs = self.references(definition)
+        admin_logins = {u.id: u.login_id for u in self._paw.users.get_all() if u.id and u.login_id}
+        people = []
+        for location, kind, entry in _people(definition):
+            login = None
+            if kind == "users":
+                login = admin_logins.get(entry.get("wa-user-id") or entry.get("id")) or principals.name(
+                    "user", entry.get("id") or ""
+                )
+            people.append({"location": location, "kind": kind[:-1], "name": _entry_name(entry), "login": login})
         document = {
             "format": "pypaw-application/1",
             "name": definition.get("name"),
@@ -175,6 +207,7 @@ class ApplicationService:
             "definition": definition,
             "permissions": permissions,
             "references": [r.__dict__ for r in refs],
+            "people": people,  # login of each user, found on the source PAW (None: unknown there)
             "unresolved": [r.asset_id for r in refs if not r.path],
         }
         directory = Path(directory)
@@ -221,43 +254,68 @@ class ApplicationService:
                 task["path"] = target_path
 
         groups = {(g.name or "").lower(): g for g in self._paw.groups.get_all()}
-        users = {}
+        by_login, by_name = {}, {}
         for u in self._paw.users.get_all():
-            for key in (u.login_id, u.name):
-                if key:
-                    users[str(key).lower()] = u
+            if u.login_id:
+                by_login[u.login_id.lower()] = u
+            if u.name:
+                by_name.setdefault(u.name.lower(), u)
         principals = Principals.load(self._paw)
-        for _, kind, entry in list(_assignees(definition)):
+        logins = {p["location"]: p.get("login") for p in saved.get("people", [])}
+
+        def find_user(location, entry):
+            name = _entry_name(entry) or ""
+            match = LOGIN_IN_NAME.search(name)
+            for key in (logins.get(location), match and match.group(1), entry.get("loginId"), name):
+                if key and str(key).lower() in by_login:
+                    return by_login[str(key).lower()]
+            return by_name.get(name.lower())
+
+        for location, kind, entry in list(_people(definition)):
             name = _entry_name(entry)
-            found = (groups if kind == "groups" else users).get((name or "").lower())
-            if found is None:
-                plan.missing_principals.append(f"{kind[:-1]}:{name}")
-            else:
-                entry["id"] = found.id
-        for _, kind, entry in list(_participants(definition)):
-            name = _entry_name(entry)
-            if kind == "users":
-                found = users.get((name or "").lower())
-                content_id = found and principals.user_id_for(found.id)
-                if not content_id:
-                    plan.missing_principals.append(f"user:{name}")
-                    continue
-                entry.update({"id": content_id, "wa-user-id": found.id})
-            else:
-                content_id = principals.id("group", name or "")
-                if not content_id:
+            if kind == "groups":
+                found = groups.get((name or "").lower())
+                if found is None:
                     plan.missing_principals.append(f"group:{name}")
                     continue
-                entry["id"] = content_id
+                if ".participants." in location:  # participants carry the permissions id of groups
+                    content_id = principals.id("group", name or "")
+                    if content_id:
+                        entry["id"] = content_id
+                    else:
+                        plan.missing_principals.append(f"group:{name}")
+                else:
+                    entry["id"] = found.id
+                continue
+            user = find_user(location, entry)
+            content_id = user and principals.user_id_for(user.id)
+            if user is None or (".participants." in location and not content_id):
+                plan.skipped_users.append(logins.get(location) or name or "?")
+                entry["_skip"] = True
+                continue
+            if ".participants." in location:
+                entry.update({"id": content_id, "wa-user-id": user.id})
+            else:
+                entry["id"] = user.id
+        _drop_skipped(definition)
 
         named = saved.get("permissions") or {}
         if "error" not in named:
             body, missing = to_ids(named, principals)
             plan.permissions = body
-            plan.missing_principals += [m for m in missing if m not in plan.missing_principals]
+            unnamed = set(named.get("unknown", []))  # ids the source itself could not name
+            for who in missing:
+                if who in unnamed:
+                    plan.unnamed_on_source.append(who)
+                elif who.startswith("user:"):
+                    plan.skipped_users.append(who.split(":", 1)[1])
+                else:
+                    plan.missing_principals.append(who)
         existing = locate.find(plan.path) if plan.path else None
         plan.exists = existing.id if existing is not None else None
         plan.missing_principals = sorted(set(plan.missing_principals))
+        plan.skipped_users = sorted(set(plan.skipped_users))
+        plan.unnamed_on_source = sorted(set(plan.unnamed_on_source))
         return plan
 
 
