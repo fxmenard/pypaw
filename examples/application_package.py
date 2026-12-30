@@ -38,6 +38,7 @@ def main():
     parser.add_argument(
         "--delete-extra-sections", action="store_true", help="update: remove sections the source does not have"
     )
+    parser.add_argument("--resume", metavar="APP_ID", help="create: carry on with an application a failed create made")
     parser.add_argument("--keep-me", action="store_true", help="create: stay in the participants at the end")
     parser.add_argument("--apply", action="store_true", help="create: really create it (after confirmation)")
     parser.add_argument("--out", type=Path, help="export: directory (default packages/apps/<name>)")
@@ -156,18 +157,22 @@ def create(paw, plan, args):
     if not args.apply:
         print("\nDry run: nothing was sent. Add --apply to create it (use --name for a test copy).")
         return
-    answer = input(f"\nCreate {body['name']!r} on {args.env}? Type yes to continue: ")
+    what = f"Carry on with application {args.resume}" if args.resume else f"Create {body['name']!r}"
+    answer = input(f"\n{what} on {args.env}? Type yes to continue: ")
     if answer.strip().lower() != "yes":
         print("Cancelled, nothing was created.")
         return
     try:
-        done = paw.applications.import_application(plan, name=args.name, dry_run=False, keep_me=args.keep_me)
+        done = paw.applications.import_application(
+            plan, name=args.name, dry_run=False, keep_me=args.keep_me, resume_id=args.resume
+        )
     except ApplicationImportError as e:
         new_id = (e.steps.get("create") or {}).get("id")
         print(f"\nFAILED: {e.message}")
         if new_id:
             print(f"Done before the failure: {', '.join(e.steps['done'])}. The application exists (id {new_id}):")
-            print(f"  delete {body['name']!r} in Applications and Plans, then run create again.")
+            print(f"  carry on with: the same command plus --resume {new_id}")
+            print(f"  or delete {body['name']!r} in Applications and Plans and run create again.")
         else:
             print("Nothing was created.")
         raise SystemExit(1) from None

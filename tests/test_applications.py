@@ -278,3 +278,34 @@ def test_import_stops_with_the_steps_done_when_a_later_step_fails(tmp_path, monk
     with __import__("pytest").raises(ApplicationImportError) as failure:
         apps.import_application(plan, name="Copy", dry_run=False)  # reading the new app fails: 404
     assert failure.value.steps["done"] == ["application"] and failure.value.steps["create"]["id"] == "new-id"
+
+
+def test_job_not_found_is_not_success_and_resume_skips_sections(monkeypatch):
+    import pypaw.auth
+    from pypaw.applications import ApplicationPlan
+
+    clock = iter(range(0, 10**6, 50))  # each reading of the clock moves 50 s on: deadlines pass at once
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setattr("time.monotonic", lambda: next(clock))
+    d = definition()
+    d["Workflows"][0]["phases"][0]["workUnits"][0]["name"] = "Section"
+    plan = ApplicationPlan("Planning", "/shared/Planning", d)
+    app = {"Workflows": [{"id": "wf", "phases": []}]}
+    target = paw({}, {"shared": []}, {"Applications(": app}, [], [])
+    target.rest.auth = pypaw.auth.SessionLogin.__new__(pypaw.auth.SessionLogin)
+    patches = []
+    target.rest.PATCH = lambda url, json=None, params=None: (
+        patches.append(json) or types.SimpleNamespace(json=lambda: {"id": "job1"}, headers={})
+    )
+    apps = ApplicationService(target)
+    # the job is "not found" and the sections never show up: an error, not a success
+    with __import__("pytest").raises(PAWRestException, match="not confirmed"):
+        apps.add_sections("app1", d, dry_run=False, timeout=0)
+    assert len(patches) == 1
+    # they do show up: resuming skips them and only writes the tasks
+    app["Workflows"][0]["phases"] = [{"id": "ph", "workUnits": [{"id": "u1", "name": "Section", "tasks": []}]}]
+    patches.clear()
+    monkeypatch.setattr(apps, "_me", lambda: {"name": "Me", "wa-user-id": "ME1", "id": "m" * 24})
+    with __import__("pytest").raises(PAWRestException, match="tasks not confirmed"):
+        apps.import_application(plan, dry_run=False, resume_id="app1")
+    assert len(patches) == 1 and patches[0][0]["op"] == "replace"  # tasks only, sections not sent again

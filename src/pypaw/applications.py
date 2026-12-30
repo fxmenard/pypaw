@@ -204,6 +204,10 @@ def phases_patch(definition: Dict[str, Any], include_tasks: bool = False) -> Lis
     return [{"op": "add", "path": "/phases", "value": phases}]
 
 
+def _names_of(phases: List[Dict[str, Any]]) -> List[str]:
+    return [str(u.get("name")) for phase in phases for u in phase.get("workUnits") or []]
+
+
 def _task_keys(tasks: List[Dict[str, Any]]) -> List[tuple]:
     return [(t.get("assetId"), t.get("name"), t.get("selectedTabId")) for t in tasks]
 
@@ -446,6 +450,12 @@ class ApplicationService:
         url = f"{self._url}/Applications('{app_id}')/Workflows('{result['workflow_id']}')"
         params = {"$locale": "en-US", "$notify": str(bool(notify)).lower()}
         result.update(self._wait(self._paw.rest.PATCH(url, json=patch, params=params), timeout))
+        wanted = self._section_names(definition)
+        if not self._read_back(app_id, lambda phases: _names_of(phases) == wanted, timeout):
+            raise PAWRestException(
+                f"sections not confirmed: the application does not show them after the job ({result['status']})", 0
+            )
+        result["verified"] = True
         return result
 
     def _wait(self, answer: Any, timeout: float) -> Dict[str, Any]:
@@ -463,8 +473,21 @@ class ApplicationService:
         job = job or (match.group(1) if match else None)
         result: Dict[str, Any] = {"job": job, "status": None}
         deadline = time.monotonic() + timeout
+        missing = 0
         while job and time.monotonic() < deadline:
-            state = self._paw.rest.GET(f"{self._url}/Asynch('{job}')").json()
+            try:
+                state = self._paw.rest.GET(f"{self._url}/Asynch('{job}')").json()
+            except PAWRestException as e:
+                if e.status_code != 404:
+                    raise
+                # seen live: the job can be "not found" (gone once finished, or not there yet);
+                # never a sign of success: the caller reads the result back
+                missing += 1
+                result["status"] = "job not found"
+                if missing >= 3:
+                    break
+                time.sleep(1)
+                continue
             status = str((state or {}).get("status") or (state or {}).get("state") or "").lower()
             result["status"] = status
             if status in ("done", "completed", "complete", "succeeded", "success", "finished"):
@@ -473,6 +496,24 @@ class ApplicationService:
                 raise PAWRestException(f"plan service job failed: {json.dumps(state)[:300]}", 0)
             time.sleep(1)
         return result
+
+    def _read_back(self, app_id: str, check: Callable[[List[Dict[str, Any]]], bool], timeout: float) -> bool:
+        """Read the application's workflow until ``check(phases)`` holds (the job may still run)."""
+        import time
+
+        deadline = time.monotonic() + timeout
+        while True:
+            workflows = self.get(app_id).get("Workflows") or []
+            phases = (workflows[0].get("phases") or []) if workflows else []
+            if check(phases):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(2)
+
+    @staticmethod
+    def _section_names(definition: Dict[str, Any]) -> List[str]:
+        return [str(u.get("name")) for u in _units(definition)]
 
     def add_tasks(
         self, app_id: str, definition: Dict[str, Any], notify: bool = False, dry_run: bool = True, timeout: float = 120
@@ -515,10 +556,25 @@ class ApplicationService:
         url = f"{self._url}/Applications('{app_id}')/Workflows('{workflow_id}')"
         params = {"$locale": "en-US", "$notify": str(bool(notify)).lower()}
         result.update(self._wait(self._paw.rest.PATCH(url, json=patch, params=params), timeout))
+        wanted = [len(u.get("tasks") or []) for u in _units(definition)]
+
+        def has_tasks(phases):
+            return [len(u.get("tasks") or []) for phase in phases for u in phase.get("workUnits") or []] == wanted
+
+        if not self._read_back(app_id, has_tasks, timeout):
+            raise PAWRestException(
+                f"tasks not confirmed: the sections do not show them after the job ({result['status']})", 0
+            )
+        result["verified"] = True
         return result
 
     def import_application(
-        self, plan: ApplicationPlan, name: Optional[str] = None, dry_run: bool = True, keep_me: bool = False
+        self,
+        plan: ApplicationPlan,
+        name: Optional[str] = None,
+        dry_run: bool = True,
+        keep_me: bool = False,
+        resume_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Create the application of ``plan``: the application (closed; the logged-in user added
         to its participants if needed, as PAW demands), its sections, their tasks, then its
@@ -530,18 +586,36 @@ class ApplicationService:
 
         On a failure, :class:`ApplicationImportError` carries the steps done so far
         (``error.steps``, with the new application's id) so that the caller can say what to clean.
+        ``resume_id`` carries on with an application such an import created: the steps found
+        done on it (its sections, by name) are skipped; tasks are written again (a replace).
         """
         steps: Dict[str, Any] = {"done": []}
         try:
-            steps["create"] = self.create(plan, name=name, dry_run=dry_run)
+            if resume_id:
+                steps["create"] = self.create(plan, name=name, dry_run=True)
+                steps["create"]["id"] = resume_id
+                steps["done"].append("application (already there)")
+            else:
+                steps["create"] = self.create(plan, name=name, dry_run=dry_run)
             app_id = steps["create"]["id"] or "<new application>"
-            if not dry_run:
-                if not steps["create"]["id"]:
-                    raise PAWRestException("PAW gave no id for the new application", 0)
+            if not dry_run and not steps["create"]["id"]:
+                raise PAWRestException("PAW gave no id for the new application", 0)
+            if not dry_run and not resume_id:
                 steps["done"].append("application")
-            steps["sections"] = self.add_sections(app_id, plan.definition, dry_run=dry_run)
-            if not dry_run:
-                steps["done"].append("sections")
+            existing: List[str] = []
+            if resume_id:
+                workflows = self.get(resume_id).get("Workflows") or []
+                existing = _names_of((workflows[0].get("phases") or []) if workflows else [])
+            wanted = self._section_names(plan.definition)
+            if existing and existing != wanted:
+                raise PAWRestException(f"the application has other sections than the package: {existing}", 0)
+            if existing:
+                steps["sections"] = {"patch": phases_patch(plan.definition), "skipped": True}
+                steps["done"].append("sections (already there)")
+            else:
+                steps["sections"] = self.add_sections(app_id, plan.definition, dry_run=dry_run)
+                if not dry_run:
+                    steps["done"].append("sections")
             steps["tasks"] = self.add_tasks(app_id, plan.definition, dry_run=dry_run)
             if not dry_run:
                 steps["done"].append("tasks")
