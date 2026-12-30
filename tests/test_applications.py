@@ -1,0 +1,117 @@
+import json
+import types
+
+from pypaw.applications import ApplicationService
+from pypaw.exceptions import PAWRestException
+from pypaw.objects.asset import Asset
+from pypaw.objects.user import Group, User
+
+APP = "aaaaaaaa-0000-4000-8000-000000000001"
+BOOK_SRC = "bbbbbbbb-0000-4000-8000-000000000001"
+VIEW_SRC = "bbbbbbbb-0000-4000-8000-000000000002"
+
+
+def definition():
+    return {
+        "name": "Planning",
+        "id": APP,
+        "path": "/shared/Planning",
+        "planContent": {
+            "logo": "iVBOR...",
+            "participants": {"users": [{"id": "u" * 24, "name": "Ann", "wa-user-id": "SRCANN", "loginId": "Ann"}]},
+        },
+        "Workflows": [
+            {
+                "phases": [
+                    {
+                        "workUnits": [
+                            {
+                                "assignees": {
+                                    "users": [],
+                                    "groups": [{"id": "SRCGROUP0001", "displayName": "Planners"}],
+                                },
+                                "tasks": [
+                                    {"id": "t1", "name": "Home", "type": "BOOK", "assetId": BOOK_SRC},
+                                    {"id": "t2", "name": "Gone", "type": "VIEW", "assetId": VIEW_SRC, "path": "/x"},
+                                ],
+                            }
+                        ]
+                    }
+                ]
+            }
+        ],
+    }
+
+
+class Rest:
+    root_url = "https://paw.example.com"
+
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+
+    def GET(self, url, params=None):
+        self.calls.append(url)
+        for key, value in self.answers.items():
+            if key in url:
+                return types.SimpleNamespace(json=lambda value=value: value)
+        raise PAWRestException("not found", 404)
+
+
+class Content:
+    def __init__(self, assets, children):
+        self.assets, self.childmap = assets, children
+
+    def get(self, asset_id):
+        if asset_id not in self.assets:
+            raise PAWRestException("not found", 404)
+        return self.assets[asset_id]
+
+    def get_children(self, path, asset_type=None, recursive=False):
+        return self.childmap.get(path.strip("/"), [])
+
+    def get_children_by_id(self, folder_id):
+        return self.childmap.get(folder_id, [])
+
+    def get_principals(self):
+        return {"users": [{"id": "v" * 24, "name": "Ann", "wa-user-id": "TGTANN"}], "groups": []}
+
+
+def paw(assets, children, answers, users, groups):
+    return types.SimpleNamespace(
+        rest=Rest(answers),
+        content=Content(assets, children),
+        users=types.SimpleNamespace(get_all=lambda: users),
+        groups=types.SimpleNamespace(get_all=lambda: groups),
+    )
+
+
+def test_export_then_plan_maps_ids_by_path_and_reports_what_is_missing(tmp_path):
+    source = paw(
+        {BOOK_SRC: Asset(id=BOOK_SRC, name="Home", type="dashboard", path="/shared/Sales/Home")},
+        {},
+        {"Applications(": definition(), "/permissions/application/": {"inherit": True, "permissions": []}},
+        [User(id="SRCANN", login_id="Ann")],
+        [Group(id="SRCGROUP0001", name="Planners")],
+    )
+    saved = ApplicationService(source).export(APP, tmp_path)
+    assert [r["path"] for r in saved["references"]] == ["/shared/Sales/Home", "/x"]
+    assert json.loads((tmp_path / "application.json").read_text("utf-8"))["name"] == "Planning"
+
+    target_book = Asset(id="cccccccc-0000-4000-8000-000000000001", name="Home", type="dashboard")
+    sales = Asset(id="f" * 24, name="Sales", type="folder")
+    target = paw(
+        {},
+        {"shared": [sales], "f" * 24: [target_book]},
+        {},
+        [User(id="TGTANN", login_id="Ann")],
+        [],  # "Planners" does not exist on the target
+    )
+    target.rest.answers = {}
+    plan = ApplicationService(target).plan_import(tmp_path)
+    task = plan.definition["Workflows"][0]["phases"][0]["workUnits"][0]["tasks"][0]
+    assert task["assetId"] == target_book.id
+    assert plan.missing_assets == ["/x"]
+    assert plan.missing_principals == ["group:Planners"]
+    assert plan.definition["planContent"]["participants"]["users"][0]["id"] == "v" * 24
+    assert not plan.ok
+    assert "Applications(" not in "".join(target.rest.calls)  # planning reads nothing from the plan service

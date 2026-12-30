@@ -21,6 +21,12 @@ All notable changes to this project are documented here. The format follows
   the administrator's Full control back.
 
 ### Added
+- `paw.applications` (`pypaw.applications`): Workspace applications (Applications and
+  Plans), read through the undocumented `/plan-service/api/v1` the PAW page uses. List,
+  read, export (definition, logo, permissions by name, path of every asset a task opens)
+  and `plan_import()`, which finds those assets by path and users and groups by name on
+  another PAW and reports what is missing. No write yet. Examples: `find_applications.py`
+  (list and summarize), `application_package.py export|plan`.
 - `paw.packages` (`pypaw.packages.PackageService`): package export and import as a
   library API. `plan()` returns an `ImportPlan` to inspect (counts, permission changes,
   deletions, assets kept, missing users and groups, folders needing access) without

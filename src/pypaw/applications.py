@@ -1,0 +1,265 @@
+"""Workspace applications (Applications and Plans): read, export and plan an import. No writes yet.
+
+PAW keeps applications in a separate service, ``/plan-service/api/v1``, which the
+Applications and Plans page uses [Observed, PAW 2.1.25, session login; not documented by IBM]:
+
+- ``GET AppsAndPlans?$filter=plans eq true and apps eq true`` lists them;
+- ``GET Applications('<id>')?$expand=Announcements,Workflows`` returns one in full;
+- the application is also a content asset (type ``application``, under ``/shared``), whose
+  permissions are read like any asset's.
+
+What an application points at, as seen so far:
+
+- tasks (``Workflows[*].phases[*].workUnits[*].tasks[*]``) name a book, websheet or view by
+  ``assetId`` (a content asset id), sometimes also by ``path``;
+- ``planContent.participants`` lists users by content permission id (with ``wa-user-id`` and
+  ``name``) and groups;
+- ``workUnits[*].assignees`` lists users and groups by user admin id, with ``displayName``;
+- ``planContent.logo`` holds the logo itself (base64).
+
+So moving one to another PAW means: find each asset by its path on the target and use its
+id, find each user and group by name, and keep everything else. :func:`plan_import` does
+that and reports what is missing, without writing. Creating the application on the target
+is not implemented: the requests the page sends to create or save one have not been seen yet.
+
+Example::
+
+    apps = ApplicationService(paw)
+    for entry in apps.get_all():
+        print(entry["type"], entry["name"])
+    exported = apps.export(app_id, "packages/apps/Planning")
+    plan = ApplicationService(target).plan_import("packages/apps/Planning", rename_path=lambda p: p)
+    print(plan.missing_assets, plan.missing_principals)
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from pypaw.exceptions import PAWRestException
+from pypaw.permissions import Principals, to_ids, to_names
+
+TASKS = ("Workflows", "phases", "workUnits", "tasks")
+
+
+def _tasks(definition: Dict[str, Any]):
+    """Yield ``(location, task)`` for every task of every workflow."""
+    for w, workflow in enumerate(definition.get("Workflows") or []):
+        for p, phase in enumerate(workflow.get("phases") or []):
+            for u, unit in enumerate(phase.get("workUnits") or []):
+                for t, task in enumerate(unit.get("tasks") or []):
+                    yield f"$.Workflows[{w}].phases[{p}].workUnits[{u}].tasks[{t}]", task
+
+
+def _assignees(definition: Dict[str, Any]):
+    """Yield ``(location, kind, entry)`` for every user and group a work unit is assigned to."""
+    for w, workflow in enumerate(definition.get("Workflows") or []):
+        for p, phase in enumerate(workflow.get("phases") or []):
+            for u, unit in enumerate(phase.get("workUnits") or []):
+                assignees = unit.get("assignees") or {}
+                for kind in ("users", "groups"):
+                    for i, entry in enumerate(assignees.get(kind) or []):
+                        yield f"$.Workflows[{w}].phases[{p}].workUnits[{u}].assignees.{kind}[{i}]", kind, entry
+
+
+def _participants(definition: Dict[str, Any]):
+    participants = (definition.get("planContent") or {}).get("participants") or {}
+    for kind in ("users", "groups"):
+        for i, entry in enumerate(participants.get(kind) or []):
+            yield f"$.planContent.participants.{kind}[{i}]", kind, entry
+
+
+def _entry_name(entry: Dict[str, Any]) -> Optional[str]:
+    return entry.get("displayName") or entry.get("name") or entry.get("loginId")
+
+
+@dataclass
+class Reference:
+    """A task's asset, as exported: where it sits in the definition and the asset's path."""
+
+    location: str
+    asset_id: str
+    path: Optional[str]
+    type: Optional[str]
+    name: Optional[str] = None
+
+
+@dataclass
+class ApplicationPlan:
+    """What importing an exported application would do on this PAW. Nothing is written."""
+
+    name: str
+    path: str
+    definition: Dict[str, Any]  # with this PAW's ids in place of the source's
+    references: List[Dict[str, Any]] = field(default_factory=list)  # path, source id, target id
+    missing_assets: List[str] = field(default_factory=list)
+    missing_principals: List[str] = field(default_factory=list)  # "user:name" / "group:name"
+    permissions: Optional[Dict[str, Any]] = None  # body for the application asset, this PAW's ids
+    exists: Optional[str] = None  # id of an application already at that path on this PAW
+
+    @property
+    def ok(self) -> bool:
+        return not self.missing_assets and not self.missing_principals
+
+
+class ApplicationService:
+    """Read Workspace applications and prepare moving them between PAWs (see the module doc)."""
+
+    def __init__(self, paw: Any):
+        self._paw = paw
+
+    @property
+    def _url(self) -> str:
+        return f"{self._paw.rest.root_url}/plan-service/api/v1"
+
+    # read ------------------------------------------------------------------------------------
+    def get_all(self, plans: bool = True, apps: bool = True) -> List[Dict[str, Any]]:
+        """Applications and plans, newest first, as the Applications and Plans page lists them."""
+        params = {"$filter": f"plans eq {str(plans).lower()} and apps eq {str(apps).lower()}"}
+        params["$orderby"] = "lastModified desc"
+        answer = self._paw.rest.GET(f"{self._url}/AppsAndPlans", params=params).json()
+        if isinstance(answer, dict) and isinstance(answer.get("value"), list):
+            return answer["value"]
+        if isinstance(answer, list):
+            return answer
+        raise PAWRestException(f"unexpected answer from AppsAndPlans: {type(answer).__name__}", 0)
+
+    def get(self, app_id: str) -> Dict[str, Any]:
+        """One application in full: plan content, workflows (with tasks) and announcements."""
+        url = f"{self._url}/Applications('{app_id}')"
+        return self._paw.rest.GET(url, params={"$expand": "Announcements,Workflows"}).json()
+
+    def get_permissions(self, app_id: str, effective: bool = False) -> Dict[str, Any]:
+        """The application's permissions, as for any asset (``effective``: the logged-in user's)."""
+        kind = "effectivepermissions" if effective else "permissions"
+        url = f"{self._paw.rest.root_url}/neo/idvisualizations/c/v2/{kind}/application/{app_id}"
+        return self._paw.rest.GET(url).json()
+
+    def references(self, definition: Dict[str, Any]) -> List[Reference]:
+        """The assets the application's tasks open, with their path on this PAW."""
+        refs = []
+        for location, task in _tasks(definition):
+            asset_id = task.get("assetId")
+            if not asset_id:
+                continue
+            path, kind = task.get("path"), task.get("type")
+            try:
+                asset = self._paw.content.get(asset_id)
+                path, kind = asset.path or path, asset.type or kind
+            except PAWRestException:
+                pass  # unknown here: keep what the task says
+            refs.append(Reference(location, asset_id, path, kind, task.get("name")))
+        return refs
+
+    # export ----------------------------------------------------------------------------------
+    def export(self, app_id: str, directory: "str | Path") -> Dict[str, Any]:
+        """Save the application to ``directory/application.json``: its definition, its permissions by
+        name, and the path of every asset its tasks open (so that an import can find them by path).
+        Returns the saved document."""
+        definition = self.get(app_id)
+        principals = Principals.load(self._paw)
+        try:
+            permissions = to_names(self.get_permissions(app_id), principals)
+        except PAWRestException as e:
+            permissions = {"error": f"HTTP {e.status_code}"}
+        refs = self.references(definition)
+        document = {
+            "format": "pypaw-application/1",
+            "name": definition.get("name"),
+            "path": definition.get("path"),
+            "definition": definition,
+            "permissions": permissions,
+            "references": [r.__dict__ for r in refs],
+            "unresolved": [r.asset_id for r in refs if not r.path],
+        }
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "application.json").write_text(json.dumps(document, indent=1, ensure_ascii=False), "utf-8")
+        return document
+
+    # import plan -----------------------------------------------------------------------------
+    def plan_import(
+        self,
+        directory: "str | Path",
+        rename_path: Optional[Callable[[str], str]] = None,
+    ) -> ApplicationPlan:
+        """What importing ``directory`` (from :meth:`export`) would need on this PAW, without writing.
+
+        ``rename_path`` maps a source asset path to its target path (default: the same path).
+        Asset ids are replaced by the ids of the assets found at those paths; users and groups
+        are found by name. Whatever is not found is listed, never guessed.
+        """
+        from pypaw.package import _Locator  # local: package imports a lot
+
+        saved = json.loads((Path(directory) / "application.json").read_text(encoding="utf-8"))
+        definition = copy.deepcopy(saved["definition"])
+        rename_path = rename_path or (lambda p: p)
+        locate = _Locator(self._paw)
+        plan = ApplicationPlan(saved.get("name") or "", saved.get("path") or "", definition)
+
+        by_location = {r["location"]: r for r in saved.get("references", [])}
+        for location, task in _tasks(definition):
+            ref = by_location.get(location)
+            if not ref or not task.get("assetId"):
+                continue
+            if not ref.get("path"):
+                plan.missing_assets.append(f"{task.get('name')} (id {ref['asset_id']}, path unknown)")
+                continue
+            target_path = rename_path(ref["path"])
+            asset = locate.find(target_path)
+            plan.references.append({"path": target_path, "source_id": ref["asset_id"], "target_id": asset and asset.id})
+            if asset is None or not asset.id:
+                plan.missing_assets.append(target_path)
+                continue
+            task["assetId"] = asset.id
+            if "path" in task:
+                task["path"] = target_path
+
+        groups = {(g.name or "").lower(): g for g in self._paw.groups.get_all()}
+        users = {}
+        for u in self._paw.users.get_all():
+            for key in (u.login_id, u.name):
+                if key:
+                    users[str(key).lower()] = u
+        principals = Principals.load(self._paw)
+        for _, kind, entry in list(_assignees(definition)):
+            name = _entry_name(entry)
+            found = (groups if kind == "groups" else users).get((name or "").lower())
+            if found is None:
+                plan.missing_principals.append(f"{kind[:-1]}:{name}")
+            else:
+                entry["id"] = found.id
+        for _, kind, entry in list(_participants(definition)):
+            name = _entry_name(entry)
+            if kind == "users":
+                found = users.get((name or "").lower())
+                content_id = found and principals.user_id_for(found.id)
+                if not content_id:
+                    plan.missing_principals.append(f"user:{name}")
+                    continue
+                entry.update({"id": content_id, "wa-user-id": found.id})
+            else:
+                content_id = principals.id("group", name or "")
+                if not content_id:
+                    plan.missing_principals.append(f"group:{name}")
+                    continue
+                entry["id"] = content_id
+
+        named = saved.get("permissions") or {}
+        if "error" not in named:
+            body, missing = to_ids(named, principals)
+            plan.permissions = body
+            plan.missing_principals += [m for m in missing if m not in plan.missing_principals]
+        existing = locate.find(plan.path) if plan.path else None
+        plan.exists = existing.id if existing is not None else None
+        plan.missing_principals = sorted(set(plan.missing_principals))
+        return plan
+
+
+def safe_name(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name or "application")
